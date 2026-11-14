@@ -117,7 +117,7 @@ public class Push {
 			db.update(
 					"INSERT IGNORE INTO push_deliveries(notification_id,subscription_id) SELECT n.id,s.id FROM notifications n JOIN push_subscriptions s ON s.user_id=n.user_id WHERE n.created_at > CURRENT_TIMESTAMP - INTERVAL 10 MINUTE AND n.read_at IS NULL");
 			var rows = db.queryForList(
-					"SELECT d.notification_id,d.subscription_id,s.endpoint,s.p256dh,s.auth,n.message,n.trip_id FROM push_deliveries d JOIN push_subscriptions s ON s.id=d.subscription_id JOIN notifications n ON n.id=d.notification_id JOIN trips t ON t.id=n.trip_id WHERE d.delivered=false AND d.attempts<3 AND n.read_at IS NULL AND n.created_at > CURRENT_TIMESTAMP - INTERVAL 10 MINUTE AND t.status IN ('EN_ROUTE','ARRIVING') LIMIT 10");
+					"SELECT d.notification_id,d.subscription_id,s.endpoint,s.p256dh,s.auth,n.message,n.trip_id FROM push_deliveries d JOIN push_subscriptions s ON s.id=d.subscription_id JOIN notifications n ON n.id=d.notification_id WHERE d.delivered=false AND d.attempts<3 AND n.read_at IS NULL AND n.created_at > CURRENT_TIMESTAMP - INTERVAL 10 MINUTE LIMIT 10");
 			for (var row : rows) {
 				db.update(
 						"UPDATE push_deliveries SET attempts=attempts+1 WHERE notification_id=? AND subscription_id=?",

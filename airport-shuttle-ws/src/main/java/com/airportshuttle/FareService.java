@@ -1,9 +1,12 @@
 package com.airportshuttle;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.math.BigDecimal;
+import org.springframework.beans.factory.annotation.Value;
 
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
@@ -11,25 +14,62 @@ import org.springframework.web.client.RestClient;
 
 @Service
 public class FareService {
-	public record Quote(double distanceKm, int usdCents, long xofAmount, double usdToXof, String rateSource) {}
+	public record Quote(double distanceKm, int usdCents, long xofAmount, double usdToXof, String rateSource, Instant rateFetchedAt, int ratePerKmCents, int discountPercent) {}
+	public record RoadRoute(List<List<Double>> coordinates, double distanceMeters, double durationSeconds) {}
 	private final FxRateService rates;
+	private final int ratePerKmCents;
 	private final RestClient osrm;
 	private final ConcurrentHashMap<String, CachedDistance> distances = new ConcurrentHashMap<>();
 	private record CachedDistance(double km, long cachedAt) {}
 
-	public FareService(FxRateService rates) {
+	public FareService(FxRateService rates, @Value("${shuttle.fare.usd-per-km:1.00}") BigDecimal ratePerKmUsd) {
 		this.rates = rates;
+		this.ratePerKmCents = ratePerKmUsd.movePointRight(2).intValueExact();
+		if (ratePerKmCents <= 0) throw new IllegalArgumentException("Fare per kilometer must be positive.");
 		var http = java.net.http.HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
 		var factory = new JdkClientHttpRequestFactory(http);
 		factory.setReadTimeout(Duration.ofSeconds(4));
 		this.osrm = RestClient.builder().baseUrl("https://router.project-osrm.org").requestFactory(factory).build();
 	}
 
-	public Quote quote(TripService.Location pickup, TripService.Location destination) {
-		double km = routeDistanceKm(pickup, destination);
-		int cents = (int) Math.max(0, Math.round(km * 100)); // $1 per kilometer
+	public Quote quote(TripService.Location pickup, TripService.Location destination) { return quote(pickup, destination, null, "REGULAR"); }
+
+	public Quote quote(TripService.Location pickup, TripService.Location destination, TripService.Location via, String rideType) {
+		double km = via == null ? routeDistanceKm(pickup, destination) : routeDistanceKm(pickup, via) + routeDistanceKm(via, destination);
+		int baseCents = (int) Math.max(0, Math.round(km * ratePerKmCents));
+		int discountPercent = "SHARED".equals(rideType) ? 5 : 0;
+		int cents = (int) Math.round(baseCents * (100 - discountPercent) / 100d);
 		var rate = rates.current();
-		return new Quote(km, cents, Math.round(cents / 100d * rate.usdToXof()), rate.usdToXof(), rate.source());
+		return new Quote(km, cents, Math.round(cents / 100d * rate.usdToXof()), rate.usdToXof(), rate.source(), rate.fetchedAt(), ratePerKmCents, discountPercent);
+	}
+
+	public RoadRoute route(List<double[]> points) {
+		if (points == null || points.size() < 2 || points.size() > 4)
+			throw Auth.error(400, "A route must contain between two and four locations.");
+		StringBuilder coordinates = new StringBuilder();
+		for (double[] point : points) {
+			if (point == null || point.length != 2 || !Double.isFinite(point[0]) || !Double.isFinite(point[1])
+					|| Math.abs(point[0]) > 180 || Math.abs(point[1]) > 90)
+				throw Auth.error(400, "Route coordinates are invalid.");
+			if (!coordinates.isEmpty()) coordinates.append(';');
+			coordinates.append(point[0]).append(',').append(point[1]);
+		}
+		try {
+			Map<?, ?> response = osrm.get().uri("/route/v1/driving/" + coordinates + "?overview=full&geometries=geojson")
+					.retrieve().body(Map.class);
+			if (response == null || !(response.get("routes") instanceof List<?> routes) || routes.isEmpty()
+					|| !(routes.get(0) instanceof Map<?, ?> route) || !(route.get("distance") instanceof Number distance)
+					|| !(route.get("duration") instanceof Number duration)
+					|| !(route.get("geometry") instanceof Map<?, ?> geometry)
+					|| !(geometry.get("coordinates") instanceof List<?> rawCoordinates))
+				throw new IllegalStateException("Routing response is incomplete.");
+			List<List<Double>> result = rawCoordinates.stream().filter(List.class::isInstance).map(List.class::cast)
+					.filter(c -> c.size() >= 2 && c.get(0) instanceof Number && c.get(1) instanceof Number)
+					.map(c -> List.of(((Number)c.get(0)).doubleValue(), ((Number)c.get(1)).doubleValue())).toList();
+			return new RoadRoute(result, distance.doubleValue(), duration.doubleValue());
+		} catch (Exception ex) {
+			throw Auth.error(503, "Road routing is temporarily unavailable.");
+		}
 	}
 
 	private double routeDistanceKm(TripService.Location pickup, TripService.Location destination) {

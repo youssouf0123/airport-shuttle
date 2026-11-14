@@ -10,6 +10,9 @@ import java.util.*;
 import java.time.LocalDate;
 import java.util.stream.Stream;
 import org.springframework.web.client.RestClient;
+import org.springframework.transaction.annotation.Transactional;
+import java.math.BigDecimal;
+import java.sql.Timestamp;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.web.multipart.MultipartFile;
 import static com.airportshuttle.Auth.*;
@@ -21,14 +24,16 @@ public class Api {
 	private final TripService trips;
 	private final JdbcTemplate db;
 	private final VehicleCatalogService vehicleCatalog;
+	private final TextMessageService textMessages;
 	private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 	private final RestClient photon = RestClient.builder().baseUrl("https://photon.komoot.io")
 			.defaultHeader("User-Agent", "AirportShuttle/1.0 contact@airport-shuttle.local").build();
 
-	public Api(TripService trips, JdbcTemplate db, VehicleCatalogService vehicleCatalog) {
+	public Api(TripService trips, JdbcTemplate db, VehicleCatalogService vehicleCatalog,TextMessageService textMessages) {
 		this.trips = trips;
 		this.db = db;
 		this.vehicleCatalog = vehicleCatalog;
+		this.textMessages=textMessages;
 	}
 
 	public record DriverCreate(@NotBlank @Size(max = 100) String name, @NotBlank @Email @Size(max = 190) String email,
@@ -47,11 +52,31 @@ public class Api {
 			@Size(max = 40) String licensePlate, @Size(max = 40) String vin, @Size(max = 120) String engineType,
 			@Min(0) @Max(2000000) Integer mileage) {
 	}
+	public record RouteRequest(List<List<Double>> coordinates) {}
+	public record DriverShare(@NotNull @DecimalMin("0.00") @DecimalMax("100.00") BigDecimal percent) {}
+	public record PayoutRequest(@Min(1) long driverId, @NotNull LocalDate from, @NotNull LocalDate to,
+			@NotBlank @Size(max=50) String method, @Size(max=120) String reference, @Pattern(regexp="USD|XOF") String currency) {}
+	public record RatingRequest(@Min(1) @Max(5) int score, @Size(max=1000) String comment) {}
+	public record SeriesBooking(@NotBlank String kind,@NotBlank String frequency,@NotEmpty @Size(max=30) List<@Valid Booking> bookings) {}
+	public record SharedRideRequest(@NotNull @Size(min=2,max=8) List<@Min(1) Long> tripIds,@Min(1) long driverId) {}
+	public record NotificationPreference(@NotNull Boolean smsEnabled) {}
 
 	@GetMapping("/health")
 	public Map<String, String> health() {
 		db.queryForObject("SELECT 1", Integer.class);
 		return Map.of("status", "ok");
+	}
+
+	@GetMapping("/notifications/preferences")
+	public Map<String,Object> notificationPreferences(HttpServletRequest request){
+		User current=user(request);boolean sms=db.query("SELECT sms_enabled FROM notification_preferences WHERE user_id=?",rs->rs.next()&&rs.getBoolean(1),current.id());
+		return Map.of("smsEnabled",sms,"smsConfigured",textMessages.configured());
+	}
+
+	@PutMapping("/notifications/preferences")
+	public Map<String,Boolean> updateNotificationPreferences(@Valid @RequestBody NotificationPreference preference,HttpServletRequest request){
+		User current=user(request);if(preference.smsEnabled()&&blank(current.phone()).isBlank())throw error(400,"Add a phone number to your profile before enabling SMS alerts.");
+		db.update("INSERT INTO notification_preferences(user_id,sms_enabled) VALUES(?,?) ON DUPLICATE KEY UPDATE sms_enabled=VALUES(sms_enabled)",current.id(),preference.smsEnabled());return Map.of("smsEnabled",preference.smsEnabled());
 	}
 
 	@GetMapping("/vehicle-reference")
@@ -100,19 +125,49 @@ public class Api {
 
 	@PostMapping("/locations/resolve")
 	public Location resolve(@RequestBody Map<String, Object> input, HttpServletRequest r) {
-		User u = user(r);
-		String name = String.valueOf(input.getOrDefault("name", ""));
-		String detail = String.valueOf(input.getOrDefault("detail", ""));
-		double lat = ((Number) input.get("lat")).doubleValue(), lng = ((Number) input.get("lng")).doubleValue();
-		boolean airport = Boolean.TRUE.equals(input.get("airport"));
+		role(user(r), "PASSENGER", "DISPATCHER");
+		if (!(input.get("lat") instanceof Number latitude) || !(input.get("lng") instanceof Number longitude))
+			throw error(400, "Choose a location from the search results.");
+		double lat = latitude.doubleValue(), lng = longitude.doubleValue();
+		if (!Double.isFinite(lat) || !Double.isFinite(lng) || lat < 12.45 || lat > 12.75 || lng < -8.15 || lng > -7.75)
+			throw error(400, "Choose a location within Bamako.");
+		Map<?, ?> reverse;
+		try {
+			reverse = photon.get().uri(uri -> uri.path("/reverse").queryParam("lat", lat).queryParam("lon", lng)
+					.queryParam("lang", "en").build()).retrieve().body(Map.class);
+		} catch (Exception ex) { throw error(503, "Location verification is temporarily unavailable. Please try again."); }
+		if (reverse == null || !(reverse.get("features") instanceof List<?> features) || features.isEmpty()
+				|| !(features.get(0) instanceof Map<?, ?> feature) || !(feature.get("properties") instanceof Map<?, ?> props))
+			throw error(400, "This location could not be verified. Choose another search result.");
+		Object rawName = props.get("name");
+		if (rawName == null || String.valueOf(rawName).isBlank()) throw error(400, "Choose a named location from search results.");
+		String name = String.valueOf(rawName);
+		String detail = String.join(", ", Stream.of(props.get("street"), props.get("city"), props.get("country"))
+				.filter(Objects::nonNull).map(String::valueOf).filter(s -> !s.isBlank()).toList());
+		boolean airport = trips.locations().stream().filter(Location::airport)
+				.anyMatch(place -> Math.hypot((place.lat()-lat)*111.0, (place.lng()-lng)*111.0*Math.cos(Math.toRadians(lat))) < 1.0);
 		List<Location> existing = trips.locations();
+		final boolean verifiedAirport = airport;
 		return existing.stream().filter(
-				l -> l.name().equals(name) && Math.abs(l.lat() - lat) < .0001 && Math.abs(l.lng() - lng) < .0001)
+				l -> Math.abs(l.lat() - lat) < .0001 && Math.abs(l.lng() - lng) < .0001)
 				.findFirst().orElseGet(() -> {
 					db.update("INSERT INTO locations(name,detail,lat,lng,airport) VALUES(?,?,?,?,?)", name, detail, lat,
-							lng, airport);
+							lng, verifiedAirport);
+					trips.invalidateLocationCache();
 					return trips.locations().stream().max(Comparator.comparingLong(Location::id)).orElseThrow();
 				});
+	}
+
+	@PostMapping("/route")
+	public FareService.RoadRoute route(@Valid @RequestBody RouteRequest request, HttpServletRequest r) {
+		user(r);
+		if (request == null || request.coordinates() == null) throw error(400, "Route coordinates are required.");
+		List<double[]> points = request.coordinates().stream().map(point -> {
+			if (point == null || point.size() != 2 || point.get(0) == null || point.get(1) == null)
+				return new double[0];
+			return new double[] { point.get(0), point.get(1) };
+		}).toList();
+		return trips.route(points);
 	}
 
 	@GetMapping("/trips")
@@ -121,9 +176,88 @@ public class Api {
 	}
 
 	@GetMapping("/fares/quote")
-	public FareService.Quote fareQuote(@RequestParam long pickupId, @RequestParam long destinationId,
+	public FareService.Quote fareQuote(@RequestParam long pickupId, @RequestParam long destinationId, @RequestParam(defaultValue="REGULAR") String rideType,
 			HttpServletRequest r) {
-		return trips.fareQuote(user(r), pickupId, destinationId);
+		return trips.fareQuote(user(r), pickupId, destinationId, rideType);
+	}
+
+	@PostMapping("/trips/{id}/rating")
+	public Map<String, Object> rateTrip(@PathVariable long id, @Valid @RequestBody RatingRequest rating,
+			HttpServletRequest r) {
+		User passenger = user(r);
+		role(passenger, "PASSENGER");
+		Trip trip = trips.get(id, passenger);
+		if (!"COMPLETED".equals(trip.status()) || trip.driverId() == null)
+			throw error(409, "Only a completed ride with a driver can be rated.");
+		try {
+			db.update("INSERT INTO trip_ratings(trip_id,passenger_id,driver_id,score,comment) VALUES(?,?,?,?,?)",
+					id, passenger.id(), trip.driverId(), rating.score(), rating.comment() == null ? "" : rating.comment().trim());
+		} catch (org.springframework.dao.DuplicateKeyException ex) {
+			throw error(409, "You have already rated this ride.");
+		}
+		return Map.of("ok", true, "score", rating.score());
+	}
+
+	@GetMapping("/earnings/settings")
+	public Map<String, Object> driverShare(HttpServletRequest r) {
+		role(user(r), "DISPATCHER");
+		return Map.of("percent", driverSharePercent() == null ? "" : driverSharePercent());
+	}
+
+	@PutMapping("/earnings/settings")
+	public Map<String, Object> updateDriverShare(@Valid @RequestBody DriverShare setting, HttpServletRequest r) {
+		role(user(r), "DISPATCHER");
+		db.update("INSERT INTO app_settings(setting_key,setting_value) VALUES('driver_share_percent',?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)", setting.percent().stripTrailingZeros().toPlainString());
+		return Map.of("percent", setting.percent());
+	}
+
+	@GetMapping("/earnings/driver")
+	public Map<String, Object> driverEarnings(HttpServletRequest r) {
+		User driver = user(r); role(driver, "DRIVER");
+		BigDecimal share = driverSharePercent();
+		List<Map<String, Object>> months = db.queryForList("SELECT DATE_FORMAT(pickup_at,'%Y-%m') AS month,COUNT(*) AS rides,SUM(fare_cents) AS grossCents,SUM(fare_xof) AS grossXof FROM trips WHERE driver_id=? AND status='COMPLETED' GROUP BY DATE_FORMAT(pickup_at,'%Y-%m') ORDER BY month DESC LIMIT 24", driver.id());
+		long gross = db.queryForObject("SELECT COALESCE(SUM(fare_cents),0) FROM trips WHERE driver_id=? AND status='COMPLETED'", Long.class, driver.id());
+		long grossXof = db.queryForObject("SELECT COALESCE(SUM(fare_xof),0) FROM trips WHERE driver_id=? AND status='COMPLETED'", Long.class, driver.id());
+		long paid = db.queryForObject("SELECT COALESCE(SUM(CASE WHEN p.currency='USD' THEN earned_units ELSE 0 END),0) FROM driver_payout_items i JOIN driver_payouts p ON p.id=i.payout_id WHERE p.driver_id=?", Long.class, driver.id());
+		Map<String,Object> result = new HashMap<>(); result.put("sharePercent", share); result.put("grossCents", gross); result.put("grossXof", grossXof); result.put("paidUsdUnits", paid); result.put("paidXofUnits", db.queryForObject("SELECT COALESCE(SUM(CASE WHEN p.currency='XOF' THEN earned_units ELSE 0 END),0) FROM driver_payout_items i JOIN driver_payouts p ON p.id=i.payout_id WHERE p.driver_id=?", Long.class, driver.id())); result.put("estimatedEarnedCents", share == null ? null : Math.round(gross * share.doubleValue()/100)); result.put("estimatedEarnedXof", share == null ? null : Math.round(grossXof * share.doubleValue()/100)); result.put("months", months);
+		return result;
+	}
+
+	@GetMapping("/earnings/dispatcher")
+	public Map<String, Object> dispatcherEarnings(HttpServletRequest r) {
+		role(user(r), "DISPATCHER");
+		BigDecimal share = driverSharePercent();
+		List<Map<String,Object>> drivers = db.queryForList("SELECT u.id AS driverId,u.name AS driverName,COALESCE(t.completedRides,0) AS completedRides,COALESCE(t.grossCents,0) AS grossCents,COALESCE(t.grossXof,0) AS grossXof,COALESCE(rt.averageRating,0) AS averageRating,COALESCE(rt.ratingCount,0) AS ratingCount,COALESCE(p.paidUsdUnits,0) AS paidUsdUnits,COALESCE(p.paidXofUnits,0) AS paidXofUnits FROM users u LEFT JOIN (SELECT driver_id,COUNT(*) completedRides,SUM(fare_cents) grossCents,SUM(fare_xof) grossXof FROM trips WHERE status='COMPLETED' GROUP BY driver_id) t ON t.driver_id=u.id LEFT JOIN (SELECT driver_id,AVG(score) averageRating,COUNT(*) ratingCount FROM trip_ratings GROUP BY driver_id) rt ON rt.driver_id=u.id LEFT JOIN (SELECT p.driver_id,SUM(CASE WHEN p.currency='USD' THEN i.earned_units ELSE 0 END) paidUsdUnits,SUM(CASE WHEN p.currency='XOF' THEN i.earned_units ELSE 0 END) paidXofUnits FROM driver_payouts p JOIN driver_payout_items i ON i.payout_id=p.id GROUP BY p.driver_id) p ON p.driver_id=u.id WHERE u.role='DRIVER' AND (u.active=true OR u.blocked=true) ORDER BY grossCents DESC");
+		return Map.of("sharePercent", share == null ? "" : share, "drivers", drivers);
+	}
+
+	@GetMapping("/earnings/payouts")
+	public List<Map<String,Object>> payouts(HttpServletRequest r) {
+		role(user(r), "DISPATCHER");
+			return db.queryForList("SELECT p.id,p.driver_id AS driverId,u.name AS driverName,p.period_from AS fromDate,p.period_to AS toDate,p.amount_units AS amountUnits,p.currency,p.method,p.reference,p.paid_at AS paidAt FROM driver_payouts p JOIN users u ON u.id=p.driver_id ORDER BY p.paid_at DESC LIMIT 200");
+	}
+
+	@PostMapping("/earnings/payouts")
+	@Transactional
+	public Map<String,Object> recordPayout(@Valid @RequestBody PayoutRequest payout, HttpServletRequest r) {
+		User dispatcher = user(r); role(dispatcher,"DISPATCHER");
+		BigDecimal share = driverSharePercent();
+		if (share == null) throw error(409,"Set the driver share percentage before recording payouts.");
+		if (payout.from().isAfter(payout.to())) throw error(400,"Payout start date must be on or before its end date.");
+		if (db.queryForObject("SELECT COUNT(*) FROM users WHERE id=? AND role='DRIVER'",Integer.class,payout.driverId())==0) throw error(404,"Driver not found.");
+		String currency = payout.currency()==null ? "USD" : payout.currency();
+		List<Map<String,Object>> rows = db.queryForList("SELECT t.id,t.fare_cents,t.fare_xof FROM trips t WHERE t.driver_id=? AND t.status='COMPLETED' AND t.pickup_at>=? AND t.pickup_at<? AND NOT EXISTS(SELECT 1 FROM driver_payout_items i WHERE i.trip_id=t.id) ORDER BY t.pickup_at,t.id FOR UPDATE",payout.driverId(),Timestamp.valueOf(payout.from().atStartOfDay()),Timestamp.valueOf(payout.to().plusDays(1).atStartOfDay()));
+		if(rows.isEmpty()) throw error(409,"There are no unpaid completed rides in this date range.");
+		long total=0; for(Map<String,Object> row:rows){long gross=currency.equals("XOF")?((Number)row.get("fare_xof")).longValue():((Number)row.get("fare_cents")).longValue();total+=Math.round(gross*share.doubleValue()/100);}
+		db.update("INSERT INTO driver_payouts(driver_id,period_from,period_to,amount_units,currency,method,reference,recorded_by) VALUES(?,?,?,?,?,?,?,?)",payout.driverId(),payout.from(),payout.to(),total,currency,payout.method().trim(),payout.reference()==null?"":payout.reference().trim(),dispatcher.id());
+		long payoutId=db.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
+		for(Map<String,Object> row:rows){long gross=currency.equals("XOF")?((Number)row.get("fare_xof")).longValue():((Number)row.get("fare_cents")).longValue();db.update("INSERT INTO driver_payout_items(payout_id,trip_id,gross_units,earned_units) VALUES(?,?,?,?)",payoutId,row.get("id"),gross,Math.round(gross*share.doubleValue()/100));}
+		return Map.of("id",payoutId,"amount",total,"currency",currency,"rides",rows.size());
+	}
+
+	private BigDecimal driverSharePercent() {
+		List<String> values=db.query("SELECT setting_value FROM app_settings WHERE setting_key='driver_share_percent'",(rs,n)->rs.getString(1));
+		return values.isEmpty()?null:new BigDecimal(values.get(0));
 	}
 
 	@GetMapping("/history/dispatcher")
@@ -239,6 +373,19 @@ public class Api {
 	public Trip book(@Valid @RequestBody Booking b, HttpServletRequest r) {
 		return trips.book(user(r), b);
 	}
+
+	@PostMapping("/trips/series")
+	public List<Trip> bookSeries(@Valid @RequestBody SeriesBooking request,HttpServletRequest r) {
+		return trips.bookSeries(user(r),request.bookings(),request.kind().toUpperCase(Locale.ROOT),request.frequency().toUpperCase(Locale.ROOT));
+	}
+
+	@PostMapping("/shared-rides")
+	public Map<String,Object> createSharedRides(@Valid @RequestBody SharedRideRequest request,HttpServletRequest r) {
+		return trips.createSharedGroup(user(r),request.tripIds(),request.driverId());
+	}
+
+	@GetMapping("/trips/{id}/shared-itinerary")
+	public List<Map<String,Object>> sharedRideItinerary(@PathVariable long id,HttpServletRequest r){return trips.sharedItinerary(id,user(r));}
 
 	@PutMapping("/trips/{id}/assignment")
 	public Trip assign(@PathVariable long id, @Valid @RequestBody Assign a, HttpServletRequest r) {
@@ -427,6 +574,23 @@ public class Api {
 		return driver(id);
 	}
 
+	@PutMapping("/drivers/{id}/status")
+	public Map<String, Object> setDriverStatus(@PathVariable long id, @RequestBody Map<String, Boolean> body,
+			HttpServletRequest r) {
+		role(user(r), "DISPATCHER");
+		Boolean active = body.get("active");
+		if (active == null)
+			throw error(400, "Driver status is required.");
+		if (db.queryForObject("SELECT COUNT(*) FROM users WHERE id=? AND role='DRIVER'", Integer.class, id) == 0)
+			throw error(404, "Driver not found.");
+		if (!active && db.queryForObject(
+				"SELECT COUNT(*) FROM trips WHERE driver_id=? AND status NOT IN ('COMPLETED','CANCELLED')",
+				Integer.class, id) > 0)
+			throw error(409, "This driver has an active trip and cannot be blocked.");
+		db.update("UPDATE users SET active=?,blocked=? WHERE id=? AND role='DRIVER'", active, !active, id);
+		return Map.of("ok", true, "active", active);
+	}
+
 	@DeleteMapping("/drivers/{id}")
 	public Map<String, Boolean> deleteDriver(@PathVariable long id, HttpServletRequest r) {
 		role(user(r), "DISPATCHER");
@@ -437,18 +601,18 @@ public class Api {
 				"SELECT COUNT(*) FROM trips WHERE driver_id=? AND status NOT IN ('COMPLETED','CANCELLED')",
 				Integer.class, id) > 0)
 			throw error(409, "This driver has an active trip and cannot be removed.");
-		db.update("UPDATE users SET active=false,vehicle_id=NULL,vehicle='' WHERE id=? AND role='DRIVER'", id);
+		db.update("UPDATE users SET active=false,blocked=false,vehicle_id=NULL,vehicle='' WHERE id=? AND role='DRIVER'", id);
 		return Map.of("ok", true);
 	}
 
 	private Map<String, Object> driver(long id) {
 		return db.queryForMap(
-				"SELECT u.id,u.name,u.email,u.phone,u.address,u.role,u.vehicle,u.seats,u.luggage_capacity AS luggageCapacity,u.vehicle_id AS vehicleId,CASE WHEN v.id IS NULL THEN NULL ELSE CONCAT(v.vehicle_year,' ',v.make,' ',v.model,' · ',v.color) END AS vehicleLabel,EXISTS(SELECT 1 FROM driver_documents dd WHERE dd.driver_id=u.id) AS hasLicenseDocument,(SELECT file_name FROM driver_documents dd WHERE dd.driver_id=u.id) AS licenseFileName,(SELECT content_type FROM driver_documents dd WHERE dd.driver_id=u.id) AS licenseContentType FROM users u LEFT JOIN vehicles v ON v.id=u.vehicle_id AND v.active=true WHERE u.id=? AND u.role='DRIVER' AND u.active=true",
+				"SELECT u.id,u.name,u.email,u.phone,u.address,u.role,u.vehicle,u.active,u.seats,u.luggage_capacity AS luggageCapacity,u.vehicle_id AS vehicleId,CASE WHEN v.id IS NULL THEN NULL ELSE CONCAT(v.vehicle_year,' ',v.make,' ',v.model,' · ',v.color) END AS vehicleLabel,EXISTS(SELECT 1 FROM driver_documents dd WHERE dd.driver_id=u.id) AS hasLicenseDocument,(SELECT file_name FROM driver_documents dd WHERE dd.driver_id=u.id) AS licenseFileName,(SELECT content_type FROM driver_documents dd WHERE dd.driver_id=u.id) AS licenseContentType FROM users u LEFT JOIN vehicles v ON v.id=u.vehicle_id AND v.active=true WHERE u.id=? AND u.role='DRIVER' AND (u.active=true OR u.blocked=true)",
 				id);
 	}
 
 	private Map<String, Object> activeDriverProfile(long id) {
-		if (db.queryForObject("SELECT COUNT(*) FROM users WHERE id=? AND role='DRIVER' AND active=true", Integer.class, id) == 0)
+		if (db.queryForObject("SELECT COUNT(*) FROM users WHERE id=? AND role='DRIVER' AND (active=true OR blocked=true)", Integer.class, id) == 0)
 			throw error(404, "Driver not found.");
 		return driver(id);
 	}

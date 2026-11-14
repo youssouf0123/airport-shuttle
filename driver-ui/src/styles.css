@@ -56,3 +56,4 @@ body ion-app{height:auto;max-height:none;contain:none!important}
 }
 @media (max-width:800px){.topbar{position:sticky;top:0;z-index:1000}}
 .driver-passenger-name{display:block;font-size:18px;line-height:1.35;font-weight:700;margin:0 0 8px;color:var(--ink)}
+.shared-itinerary{margin:18px 0;padding:16px 18px;background:var(--panel,#fff);border:1px solid var(--line);border-radius:12px}.shared-itinerary h3{margin:0 0 12px}.shared-itinerary ol,.shared-stop-list{margin:0;padding-left:24px}.shared-itinerary li,.shared-stop-list li{padding:8px 4px;border-bottom:1px solid var(--line)}.shared-itinerary li:last-child,.shared-stop-list li:last-child{border-bottom:0}.shared-itinerary li strong,.shared-itinerary li small,.shared-stop-list li strong,.shared-stop-list li small{display:block}.shared-itinerary li small,.shared-stop-list li small{margin-top:3px;color:var(--muted)}

@@ -12,5 +12,5 @@ for(const role of ['passenger','dispatcher','driver']){
 mkdirSync(new URL('../dist/',import.meta.url),{recursive:true});
 copyFileSync(new URL('../public/sw.js',import.meta.url),new URL('../dist/sw.js',import.meta.url));
 copyFileSync(new URL('../public/index.html',import.meta.url),new URL('../dist/index.html',import.meta.url));
-const result=spawnSync('mvn',['-q','-DskipTests','package'],{cwd:new URL('../airport-shuttle-ws/',import.meta.url),stdio:'inherit',env:{...process.env,MAVEN_OPTS:'-Xmx512m'}});
+const result=spawnSync('mvn',['-q','-DskipTests','clean','package'],{cwd:new URL('../airport-shuttle-ws/',import.meta.url),stdio:'inherit',env:{...process.env,MAVEN_OPTS:'-Xmx512m'}});
 process.exit(result.status||0);
