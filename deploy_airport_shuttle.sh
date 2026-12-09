@@ -39,6 +39,18 @@ DB_PASSWORD="${DB_PASSWORD:-}"
 SEED_DEMO="${SEED_DEMO:-false}"
 DEMO_PASSWORD="${DEMO_PASSWORD:-}"
 FIREBASE_ORIGINS="${FIREBASE_ORIGINS:-https://airport-shuttle-passenger-ui.web.app,https://airport-shuttle-passenger-ui.firebaseapp.com,https://airport-shuttle-dispatcher-ui.web.app,https://airport-shuttle-dispatcher-ui.firebaseapp.com,https://airport-shuttle-driver-ui.web.app,https://airport-shuttle-driver-ui.firebaseapp.com,https://passenger.managetransportation.com,https://dispatcher.managetransportation.com,https://driver.managetransportation.com}"
+EMAIL_ENABLED="${EMAIL_ENABLED:-false}"
+SMTP_HOST="${SMTP_HOST:-smtp.gmail.com}"
+SMTP_PORT="${SMTP_PORT:-587}"
+SMTP_USERNAME="${SMTP_USERNAME:-dyoussouf12@gmail.com}"
+SMTP_PASSWORD="${SMTP_PASSWORD:-}"
+SMTP_AUTH="${SMTP_AUTH:-true}"
+SMTP_STARTTLS="${SMTP_STARTTLS:-true}"
+SMTP_FROM="${SMTP_FROM:-dyoussouf12@gmail.com}"
+APP_PUBLIC_URL="${APP_PUBLIC_URL:-https://airport-shuttle-passenger-ui.web.app}"
+PASSENGER_PUBLIC_URL="${PASSENGER_PUBLIC_URL:-https://airport-shuttle-passenger-ui.web.app}"
+DISPATCHER_PUBLIC_URL="${DISPATCHER_PUBLIC_URL:-https://airport-shuttle-dispatcher-ui.web.app}"
+DRIVER_PUBLIC_URL="${DRIVER_PUBLIC_URL:-https://airport-shuttle-driver-ui.web.app}"
 
 if [ -z "$IMAC_PASSWORD" ] && [ -f "$IMAC_LOGIN_FILE" ]; then
   IMAC_PASSWORD="$(awk -F'is:' '/The password is:/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}' "$IMAC_LOGIN_FILE")"
@@ -145,6 +157,18 @@ COOKIE_SAME_SITE='none'
 APP_CORS_ALLOWED_ORIGINS=$(shell_quote "$FIREBASE_ORIGINS")
 SEED_DEMO=$(shell_quote "$SEED_DEMO")
 DEMO_PASSWORD=$(shell_quote "$DEMO_PASSWORD")
+EMAIL_ENABLED=$(shell_quote "$EMAIL_ENABLED")
+SMTP_HOST=$(shell_quote "$SMTP_HOST")
+SMTP_PORT=$(shell_quote "$SMTP_PORT")
+SMTP_USERNAME=$(shell_quote "$SMTP_USERNAME")
+SMTP_PASSWORD=$(shell_quote "$SMTP_PASSWORD")
+SMTP_AUTH=$(shell_quote "$SMTP_AUTH")
+SMTP_STARTTLS=$(shell_quote "$SMTP_STARTTLS")
+SMTP_FROM=$(shell_quote "$SMTP_FROM")
+APP_PUBLIC_URL=$(shell_quote "$APP_PUBLIC_URL")
+PASSENGER_PUBLIC_URL=$(shell_quote "$PASSENGER_PUBLIC_URL")
+DISPATCHER_PUBLIC_URL=$(shell_quote "$DISPATCHER_PUBLIC_URL")
+DRIVER_PUBLIC_URL=$(shell_quote "$DRIVER_PUBLIC_URL")
 EOF
 
 cat > "$STAGING/start-backend.sh" <<EOF
@@ -201,6 +225,18 @@ printf 'PORT=%q\\n' '$BACKEND_PORT' >> "\$APP_DIR/backend.env"
 printf 'BIND_ADDRESS=%q\\n' '127.0.0.1' >> "\$APP_DIR/backend.env"
 printf 'SEED_DEMO=%q\\n' '$SEED_DEMO' >> "\$APP_DIR/backend.env"
 printf 'DEMO_PASSWORD=%q\\n' '$DEMO_PASSWORD' >> "\$APP_DIR/backend.env"
+printf 'EMAIL_ENABLED=%q\\n' $(shell_quote "$EMAIL_ENABLED") >> "\$APP_DIR/backend.env"
+printf 'SMTP_HOST=%q\\n' $(shell_quote "$SMTP_HOST") >> "\$APP_DIR/backend.env"
+printf 'SMTP_PORT=%q\\n' $(shell_quote "$SMTP_PORT") >> "\$APP_DIR/backend.env"
+printf 'SMTP_USERNAME=%q\\n' $(shell_quote "$SMTP_USERNAME") >> "\$APP_DIR/backend.env"
+printf 'SMTP_PASSWORD=%q\\n' $(shell_quote "$SMTP_PASSWORD") >> "\$APP_DIR/backend.env"
+printf 'SMTP_AUTH=%q\\n' $(shell_quote "$SMTP_AUTH") >> "\$APP_DIR/backend.env"
+printf 'SMTP_STARTTLS=%q\\n' $(shell_quote "$SMTP_STARTTLS") >> "\$APP_DIR/backend.env"
+printf 'SMTP_FROM=%q\\n' $(shell_quote "$SMTP_FROM") >> "\$APP_DIR/backend.env"
+printf 'APP_PUBLIC_URL=%q\\n' $(shell_quote "$APP_PUBLIC_URL") >> "\$APP_DIR/backend.env"
+printf 'PASSENGER_PUBLIC_URL=%q\\n' $(shell_quote "$PASSENGER_PUBLIC_URL") >> "\$APP_DIR/backend.env"
+printf 'DISPATCHER_PUBLIC_URL=%q\\n' $(shell_quote "$DISPATCHER_PUBLIC_URL") >> "\$APP_DIR/backend.env"
+printf 'DRIVER_PUBLIC_URL=%q\\n' $(shell_quote "$DRIVER_PUBLIC_URL") >> "\$APP_DIR/backend.env"
 chmod 600 "\$APP_DIR/backend.env"
 EOF
 chmod 700 "$STAGING/prepare-existing-db-env.sh"

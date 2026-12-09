@@ -11,7 +11,7 @@ import java.util.List;
 public final class ReceiptPdf {
 	private ReceiptPdf() {}
 
-	public static byte[] create(TripService.Trip trip, boolean french) {
+	public static byte[] create(TripService.Trip trip, boolean french, long paid, long refunded) {
 		String currency = String.format(french ? "% ,d" : "%,d", trip.fareXof()).replace(" ", "").trim() + " Francs CFA (XOF)";
 		String usd = String.format(java.util.Locale.ROOT, "USD %.2f", trip.fareCents() / 100d);
 		String distance = trip.distanceKm() == null ? (french ? "Non enregistree" : "Not recorded")
@@ -25,19 +25,25 @@ public final class ReceiptPdf {
 		lines.add((french ? "Passager: " : "Passenger: ") + trip.passengerName());
 		lines.add((french ? "Date du trajet: " : "Trip date: ") + pickupTime);
 		lines.add((french ? "Prise en charge: " : "Pickup: ") + trip.pickup().name());
+		if (trip.via() != null) lines.add((french ? "Arret intermediaire: " : "Intermediate stop: ") + trip.via().name());
 		lines.add((french ? "Destination: " : "Destination: ") + trip.destination().name());
 		lines.add((french ? "Vol: " : "Flight: ") + trip.flight());
 		lines.add((french ? "Passagers / bagages: " : "Passengers / bags: ") + trip.passengers() + " / " + trip.bags());
 		lines.add("");
 		lines.add((french ? "Distance estimee: " : "Estimated distance: ") + distance);
 		if (trip.distanceKm() == null) lines.add(french ? "Distance d'origine non enregistree" : "Original distance not recorded");
-		else lines.add(french ? "Tarif: 1 USD par kilometre" : "Rate: USD 1 per kilometer");
+		else {
+			lines.add(String.format(java.util.Locale.ROOT,french?"Tarif: %.2f USD/km":"Rate: USD %.2f/km",trip.fareRateCentsPerKm()/100d));
+			if (trip.fareDiscountPercent()>0) lines.add((french?"Reduction trajet partage: ":"Shared ride discount: ")+trip.fareDiscountPercent()+"%");
+		}
 		lines.add((french ? "Conversion appliquee: " : "Applied conversion: ") + rate);
 		lines.add((french ? "Tarif en dollars: " : "Fare in USD: ") + usd);
 		lines.add((french ? "Total estime: " : "Estimated total: ") + currency);
 		lines.add("");
-		lines.add(french ? "Releve de trajet uniquement. Aucun paiement n'a ete encaisse par ce systeme."
-				: "Trip record only. Payment has not been collected by this system.");
+		if(paid>0){
+			lines.add((french?"Paiements confirmes: ":"Confirmed payments: ")+paid+" XOF");
+			lines.add((french?"Remboursements confirmes: ":"Confirmed refunds: ")+refunded+" XOF");
+		}else lines.add(french?"Aucun paiement confirme pour ce trajet.":"No confirmed payment recorded for this trip.");
 		lines.add("Rates by ExchangeRate-API.com");
 		return render(lines, french ? "RECU DE TRAJET" : "TRIP RECEIPT");
 	}

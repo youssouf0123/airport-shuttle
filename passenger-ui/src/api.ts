@@ -5,7 +5,7 @@ export interface Vehicle { id:number;year:number;make:string;model:string;color:
 export interface VehicleReference { years:number[];makes:string[];models:string[];engineTypes:string[] }
 export interface Location {id:number;name:string;detail:string;lat:number;lng:number;airport:boolean}
 export interface PlaceSuggestion {name:string;detail:string;lat:number;lng:number;airport:boolean}
-export interface Trip {id:number;passengerId:number;passengerName:string;driverId:number|null;sharedGroupId:number|null;driverName:string|null;vehicle:string|null;pickup:Location;destination:Location;via:Location|null;flight:string;pickupAt:string;passengers:number;bags:number;notes:string;dispatchNotes:string;status:string;rideType:string;fareCents:number;distanceKm:number|null;fareRateCentsPerKm:number;usdToXof:number;fareXof:number;version:number;driverLat:number|null;driverLng:number|null;locationAt:string|null;etaMinutes:number|null;arrivedAt:string|null;waitSeconds:number|null;cancellationReason:string|null;noShowAvailableAt:string|null;passengerPhone:string|null;driverPhone:string|null;driverEmail:string|null;createdAt:string;updatedAt:string}
+export interface Trip {id:number;passengerId:number;passengerName:string;driverId:number|null;sharedGroupId:number|null;driverName:string|null;vehicle:string|null;pickup:Location;destination:Location;via:Location|null;viaArrived:boolean;viaCompleted:boolean;flight:string;pickupAt:string;passengers:number;bags:number;notes:string;dispatchNotes:string;status:string;rideType:string;fareCents:number;distanceKm:number|null;fareRateCentsPerKm:number;fareDiscountPercent:number;usdToXof:number;fareXof:number;balanceXof?:number|null;version:number;driverLat:number|null;driverLng:number|null;locationAt:string|null;etaMinutes:number|null;arrivedAt:string|null;waitSeconds:number|null;cancellationReason:string|null;noShowAvailableAt:string|null;passengerPhone:string|null;driverPhone:string|null;driverEmail:string|null;createdAt:string;updatedAt:string}
 export interface FareQuote {distanceKm:number;usdCents:number;xofAmount:number;usdToXof:number;rateSource:string;rateFetchedAt:string|null;ratePerKmCents:number;discountPercent:number}
 export interface Notice {id:number;tripId:number;message:string;createdAt:string;readAt:string|null}
 export interface TripEvent {id:number;status:string;detail:string;createdAt:string;actor:string}
@@ -17,7 +17,7 @@ export class ApiError extends Error {constructor(message:string,public status:nu
 @Injectable({providedIn:'root'})
 export class Api {
  role=inject(ROLE);user=signal<User|null>(null);avatar=signal<string|null>(null);trips=signal<Trip[]>([]);locations=signal<Location[]>([]);drivers=signal<User[]>([]);vehicles=signal<Vehicle[]>([]);notices=signal<Notice[]>([]);
- error=signal('');success=signal('');busy=signal(false);online=signal(true);loaded=signal(false);private refreshing=false;
+ error=signal('');success=signal('');busy=signal(false);online=signal(true);loaded=signal(false);private refreshing=false;private refreshQueued=false;
  private avatarKey(user:User){return `airport-shuttle-avatar:${this.role.toLowerCase()}:${user.id}`}
  constructor(){effect(()=>{const user=this.user();this.avatar.set(user?localStorage.getItem(this.avatarKey(user)):null)})}
  async request<T>(path:string,method='GET',body?:unknown):Promise<T>{
@@ -40,10 +40,10 @@ export class Api {
  saveAvatar(dataUrl:string){const user=this.user();if(!user)return;localStorage.setItem(this.avatarKey(user),dataUrl);this.avatar.set(dataUrl)}
  async removeAvatar(){const user=this.user();if(!user)return;await this.request('/auth/profile/photo','DELETE');localStorage.removeItem(this.avatarKey(user));this.avatar.set(null)}
  async refresh(){
-  if(!this.user()||this.refreshing)return;this.refreshing=true;
+  if(!this.user())return;if(this.refreshing){this.refreshQueued=true;return}this.refreshing=true;
   try{const [trips,notices,drivers,vehicles]=await Promise.all([this.request<Trip[]>('/trips'),this.request<Notice[]>('/notifications'),this.role==='DISPATCHER'?this.request<User[]>('/drivers'):Promise.resolve(this.drivers()),this.role==='DISPATCHER'?this.request<Vehicle[]>('/vehicles'):Promise.resolve(this.vehicles())]);if(this.user()){this.trips.set(trips);this.notices.set(notices);this.drivers.set(drivers);this.vehicles.set(vehicles);this.online.set(true);this.loaded.set(true)}}
   catch(e){this.online.set(false);if(e instanceof ApiError&&e.status===401)this.error.set('Your session expired. Please sign in again.')}
-  finally{this.refreshing=false}
+  finally{this.refreshing=false;if(this.refreshQueued){this.refreshQueued=false;void this.refresh()}}
  }
  async load(){this.locations.set(await this.request<Location[]>('/locations'));if(this.role==='DISPATCHER')this.drivers.set(await this.request<User[]>('/drivers'));await this.refresh();await this.loadSharedAvatar()}
  private async loadSharedAvatar(){const user=this.user();if(!user)return;try{const blob=await this.file('/auth/profile/photo');this.avatar.set(URL.createObjectURL(blob))}catch(e){if(!(e instanceof ApiError)||e.status!==404)return;const local=localStorage.getItem(this.avatarKey(user));if(!local)return;try{const blob=await fetch(local).then(r=>r.blob());await this.upload('/auth/profile/photo',new File([blob],`profile-${user.id}.image`,{type:blob.type}));this.avatar.set(local)}catch{}}}

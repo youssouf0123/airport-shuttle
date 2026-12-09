@@ -9,6 +9,7 @@ import org.springframework.boot.CommandLineRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -44,7 +45,9 @@ public class Auth {
 			@NotBlank @Size(max = 30) String phone, String password) {
 	}
 	public record EmailRequest(@NotBlank @Email @Size(max=190) String email) {}
-	public record ResetRequest(@NotBlank String token,@NotBlank @Size(min=10,max=72) String password) {}
+	public record ResetRequest(@NotBlank String token, @NotBlank @Size(min = 10, max = 72) String password,
+			@NotBlank @Size(min = 10, max = 72) String confirmPassword) {
+	}
 	public record RegistrationResult(User user,boolean verificationRequired) {}
 
 	private final JdbcTemplate db;
@@ -53,6 +56,9 @@ public class Auth {
 	private final SecureRandom secureRandom = new SecureRandom();
 	@Value("${app.email.enabled:false}") private boolean emailEnabled;
 	@Value("${app.public-url:http://localhost:4200}") private String publicUrl;
+	@Value("${app.public-url.passenger:${app.public-url:http://localhost:4200}}") private String passengerPublicUrl;
+	@Value("${app.public-url.dispatcher:${app.public-url:http://localhost:4201}}") private String dispatcherPublicUrl;
+	@Value("${app.public-url.driver:${app.public-url:http://localhost:4202}}") private String driverPublicUrl;
 	@Value("${app.mail.from:no-reply@airport-shuttle.local}") private String fromAddress;
 
 	public Auth(JdbcTemplate db,ObjectProvider<JavaMailSender> mailSender) {
@@ -125,19 +131,39 @@ public class Auth {
 	}
 
 	@PostMapping("/password-reset/request")
-	public Map<String,Boolean> requestPasswordReset(@Valid @RequestBody EmailRequest input){
-		String email=input.email().trim().toLowerCase(Locale.ROOT);
-		List<Long> matches=db.query("SELECT id FROM users WHERE email=? AND active=true",(rs,n)->rs.getLong(1),email);
-		if(emailEnabled&&!matches.isEmpty()){
-			long id=matches.get(0);String token=newToken(id,"PASSWORD_RESET");
-			User recipient=find(id);sendActionEmail(recipient,"PASSWORD_RESET","Reset your Airport Shuttle password","Open this link to choose a new password: "+publicUrl+"/?resetToken="+token);
+	public Map<String, Boolean> requestPasswordReset(@Valid @RequestBody EmailRequest input,
+			HttpServletRequest request) {
+		String role = request.getHeader("X-Shuttle-Role");
+		if (role == null || !Set.of("PASSENGER", "DISPATCHER", "DRIVER").contains(role))
+			throw error(400, "Choose a valid account workspace.");
+		String email = input.email().trim().toLowerCase(Locale.ROOT);
+		List<Long> matches = db.query("SELECT id FROM users WHERE email=? AND role=? AND active=true",
+				(rs, n) -> rs.getLong(1), email, role);
+		if (emailEnabled && !matches.isEmpty()) {
+			long id = matches.get(0);
+			String token = newToken(id, "PASSWORD_RESET");
+			User recipient = find(id);
+			String appUrl = switch (role) {
+			case "PASSENGER" -> passengerPublicUrl;
+			case "DISPATCHER" -> dispatcherPublicUrl;
+			default -> driverPublicUrl;
+			};
+			String resetUrl = appUrl.replaceAll("/+$", "") + "/?resetToken=" + token;
+			sendActionEmail(recipient, "PASSWORD_RESET", "Reset your Airport Shuttle password",
+					"Open this link to choose a new password. It expires in 30 minutes:\n" + resetUrl);
 		}
-		return Map.of("accepted",true,"deliveryConfigured",emailEnabled);
+		return Map.of("accepted", true, "deliveryConfigured", emailEnabled);
 	}
 
 	@PostMapping("/password-reset/complete")
-	public Map<String,Boolean> completePasswordReset(@Valid @RequestBody ResetRequest input){
-		long userId=consumeToken(input.token(),"PASSWORD_RESET");db.update("UPDATE users SET password_hash=? WHERE id=?",encoder.encode(input.password()),userId);return Map.of("updated",true);
+	@Transactional
+	public Map<String, Boolean> completePasswordReset(@Valid @RequestBody ResetRequest input) {
+		if (!input.password().equals(input.confirmPassword()))
+			throw error(400, "Passwords do not match.");
+		long userId = consumeToken(input.token(), "PASSWORD_RESET");
+		if (db.update("UPDATE users SET password_hash=? WHERE id=? AND active=true", encoder.encode(input.password()), userId) != 1)
+			throw error(400, "This link is invalid or expired.");
+		return Map.of("updated", true);
 	}
 
 	@GetMapping("/verify-email")
@@ -145,7 +171,7 @@ public class Auth {
 
 	private String newToken(long userId,String purpose){
 		byte[] bytes=new byte[32];secureRandom.nextBytes(bytes);String token=Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-		db.update("INSERT INTO auth_action_tokens(token_hash,user_id,purpose,expires_at) VALUES(?,?,?,?)",sha256(token),userId,purpose,Timestamp.from(Instant.now().plusSeconds(purpose.equals("VERIFY_EMAIL")?86400:3600)));return token;
+		db.update("INSERT INTO auth_action_tokens(token_hash,user_id,purpose,expires_at) VALUES(?,?,?,?)",sha256(token),userId,purpose,Timestamp.from(Instant.now().plusSeconds(purpose.equals("VERIFY_EMAIL")?86400:1800)));return token;
 	}
 	private long consumeToken(String token,String purpose){
 		if(token==null||token.length()<32||token.length()>100)throw error(400,"This link is invalid or expired.");String hash=sha256(token);

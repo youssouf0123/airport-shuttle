@@ -14,7 +14,7 @@ import org.springframework.web.client.RestClient;
 
 @Service
 public class FareService {
-	public record Quote(double distanceKm, int usdCents, long xofAmount, double usdToXof, String rateSource, Instant rateFetchedAt, int ratePerKmCents, int discountPercent) {}
+	public record Quote(double distanceKm, int usdCents, long xofAmount, double usdToXof, String rateSource, Instant rateFetchedAt, int ratePerKmCents, int discountPercent, Double firstLegKm) {}
 	public record RoadRoute(List<List<Double>> coordinates, double distanceMeters, double durationSeconds) {}
 	private final FxRateService rates;
 	private final int ratePerKmCents;
@@ -35,12 +35,19 @@ public class FareService {
 	public Quote quote(TripService.Location pickup, TripService.Location destination) { return quote(pickup, destination, null, "REGULAR"); }
 
 	public Quote quote(TripService.Location pickup, TripService.Location destination, TripService.Location via, String rideType) {
-		double km = via == null ? routeDistanceKm(pickup, destination) : routeDistanceKm(pickup, via) + routeDistanceKm(via, destination);
+		return quote(pickup,destination,via,rideType,null);
+	}
+
+	public Quote quote(TripService.Location pickup, TripService.Location destination, TripService.Location via,
+			String rideType, Double savedFirstLeg) {
+		Double firstLeg = null;
+		if (via != null) firstLeg = savedFirstLeg == null ? routeDistanceKm(pickup,via) : savedFirstLeg;
+		double km = via == null ? routeDistanceKm(pickup,destination) : firstLeg + routeDistanceKm(via,destination);
 		int baseCents = (int) Math.max(0, Math.round(km * ratePerKmCents));
 		int discountPercent = "SHARED".equals(rideType) ? 5 : 0;
 		int cents = (int) Math.round(baseCents * (100 - discountPercent) / 100d);
 		var rate = rates.current();
-		return new Quote(km, cents, Math.round(cents / 100d * rate.usdToXof()), rate.usdToXof(), rate.source(), rate.fetchedAt(), ratePerKmCents, discountPercent);
+		return new Quote(km, cents, Math.round(cents / 100d * rate.usdToXof()), rate.usdToXof(), rate.source(), rate.fetchedAt(), ratePerKmCents, discountPercent, firstLeg);
 	}
 
 	public RoadRoute route(List<double[]> points) {

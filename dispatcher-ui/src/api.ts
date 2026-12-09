@@ -5,19 +5,20 @@ export interface Vehicle { id:number;year:number;make:string;model:string;color:
 export interface VehicleReference { years:number[];makes:string[];models:string[];engineTypes:string[] }
 export interface Location {id:number;name:string;detail:string;lat:number;lng:number;airport:boolean}
 export interface PlaceSuggestion {name:string;detail:string;lat:number;lng:number;airport:boolean}
-export interface Trip {id:number;passengerId:number;passengerName:string;driverId:number|null;sharedGroupId:number|null;driverName:string|null;vehicle:string|null;pickup:Location;destination:Location;via:Location|null;flight:string;pickupAt:string;passengers:number;bags:number;notes:string;dispatchNotes:string;status:string;fareCents:number;distanceKm:number|null;fareRateCentsPerKm:number;usdToXof:number;fareXof:number;version:number;driverLat:number|null;driverLng:number|null;locationAt:string|null;etaMinutes:number|null;arrivedAt:string|null;waitSeconds:number|null;cancellationReason:string|null;passengerPhone:string|null;driverPhone:string|null;driverEmail:string|null;createdAt:string;updatedAt:string}
+export interface Trip {id:number;passengerId:number;passengerName:string;driverId:number|null;sharedGroupId:number|null;driverName:string|null;vehicle:string|null;pickup:Location;destination:Location;via:Location|null;flight:string;pickupAt:string;passengers:number;bags:number;notes:string;dispatchNotes:string;status:string;rideType:string;fareCents:number;distanceKm:number|null;fareRateCentsPerKm:number;usdToXof:number;fareXof:number;balanceXof?:number|null;version:number;driverLat:number|null;driverLng:number|null;locationAt:string|null;etaMinutes:number|null;arrivedAt:string|null;waitSeconds:number|null;cancellationReason:string|null;passengerPhone:string|null;driverPhone:string|null;driverEmail:string|null;createdAt:string;updatedAt:string}
 export interface AssignmentOption {driverId:number;driverName:string;vehicle:string|null;available:boolean;capacityAvailable:boolean;vehicleCapacity:number;passengersNeeded:number;conflictCount:number;nextConflictAt:string|null}
 export interface Notice {id:number;tripId:number;message:string;createdAt:string;readAt:string|null}
 export interface TripEvent {id:number;status:string;detail:string;createdAt:string;actor:string}
-export interface HistoryTrip {trip:Trip;passengerEmail:string;passengerPhone:string|null;driverEmail:string|null;driverPhone:string|null;driverAddress:string|null;ratingScore:number|null;ratingComment:string|null}
+export interface HistoryTrip {trip:Trip;passengerEmail:string;passengerPhone:string|null;passengerAddress?:string|null;driverEmail:string|null;driverPhone:string|null;driverAddress:string|null;ratingScore:number|null;ratingComment:string|null}
 export interface HistoryPage {content:HistoryTrip[];page:number;size:number;totalElements:number;totalPages:number}
+export interface DispatcherQueuePage {content:Trip[];page:number;size:number;totalElements:number;totalPages:number;pendingCount:number;activeCount:number;completedTodayCount:number;attentionReasons?:Record<number,string>}
 export const isActive=(t:Trip)=>!['COMPLETED','CANCELLED'].includes(t.status);
 export const statusLabel=(s:string)=>({REQUESTED:'Awaiting dispatch',ASSIGNED:'Awaiting driver',ACCEPTED:'Driver confirmed',EN_ROUTE:'On the way',ARRIVING:'Arriving',BOARDING:'Boarding',IN_TRANSIT:'On board',COMPLETED:'Completed',CANCELLED:'Cancelled'}[s]||s);
 export class ApiError extends Error {constructor(message:string,public status:number){super(message)}}
 @Injectable({providedIn:'root'})
 export class Api {
  role=inject(ROLE);user=signal<User|null>(null);avatar=signal<string|null>(null);trips=signal<Trip[]>([]);locations=signal<Location[]>([]);drivers=signal<User[]>([]);vehicles=signal<Vehicle[]>([]);notices=signal<Notice[]>([]);
- error=signal('');success=signal('');busy=signal(false);online=signal(true);loaded=signal(false);private refreshing=false;
+ error=signal('');success=signal('');busy=signal(false);online=signal(true);loaded=signal(false);queuePage=signal<DispatcherQueuePage|null>(null);queueRequest={page:0,size:5,status:'active',search:''};private refreshing=false;private refreshQueued=false;
  private avatarKey(user:User){return `airport-shuttle-avatar:${this.role.toLowerCase()}:${user.id}`}
  constructor(){effect(()=>{const user=this.user();this.avatar.set(user?localStorage.getItem(this.avatarKey(user)):null)})}
  async request<T>(path:string,method='GET',body?:unknown):Promise<T>{
@@ -31,16 +32,17 @@ export class Api {
  async upload(path:string,file:File):Promise<void>{const {url,credentials}=this.apiUrl(path);const data=new FormData();data.append('file',file);const res=await fetch(url,{method:'POST',credentials,headers:{'X-Shuttle-Request':'1','X-Shuttle-Role':this.role},body:data,signal:AbortSignal.timeout(60000)});if(!res.ok){let message='Could not upload the file.';try{message=(await res.json()).message||message}catch{}throw new Error(message)}}
  async downloadFile(path:string,filename:string):Promise<void>{const blob=await this.file(path);const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1500)}
  async vehicleReference(year?:number|null,make?:string,model?:string){const params=new URLSearchParams();if(year)params.set('year',String(year));if(make)params.set('make',make);if(model)params.set('model',model);return this.request<VehicleReference>('/vehicle-reference'+(params.toString()?'?'+params.toString():''));}
- clearData(){this.trips.set([]);this.notices.set([]);this.drivers.set([]);this.loaded.set(false)}
+ clearData(){this.trips.set([]);this.notices.set([]);this.drivers.set([]);this.queuePage.set(null);this.loaded.set(false)}
  loadAvatar(user:User|null){this.avatar.set(user?localStorage.getItem(this.avatarKey(user)):null)}
  saveAvatar(dataUrl:string){const user=this.user();if(!user)return;localStorage.setItem(this.avatarKey(user),dataUrl);this.avatar.set(dataUrl)}
  removeAvatar(){const user=this.user();if(!user)return;localStorage.removeItem(this.avatarKey(user));this.avatar.set(null)}
  async refresh(){
-  if(!this.user()||this.refreshing)return;this.refreshing=true;
-  try{const [trips,notices,drivers,vehicles]=await Promise.all([this.request<Trip[]>('/trips'),this.request<Notice[]>('/notifications'),this.role==='DISPATCHER'?this.request<User[]>('/drivers'):Promise.resolve(this.drivers()),this.role==='DISPATCHER'?this.request<Vehicle[]>('/vehicles'):Promise.resolve(this.vehicles())]);if(this.user()){this.trips.set(trips);this.notices.set(notices);this.drivers.set(drivers);this.vehicles.set(vehicles);this.online.set(true);this.loaded.set(true)}}
+  if(!this.user())return;if(this.refreshing){this.refreshQueued=true;return}this.refreshing=true;
+  try{const queueParams=new URLSearchParams({page:String(this.queueRequest.page),size:String(this.queueRequest.size),status:this.queueRequest.status,search:this.queueRequest.search});const tripsRequest=this.role==='DISPATCHER'?this.request<DispatcherQueuePage>('/trips/queue?'+queueParams.toString()):this.request<Trip[]>('/trips');const [tripResult,notices,drivers,vehicles]=await Promise.all([tripsRequest,this.request<Notice[]>('/notifications'),this.role==='DISPATCHER'?this.request<User[]>('/drivers'):Promise.resolve(this.drivers()),this.role==='DISPATCHER'?this.request<Vehicle[]>('/vehicles'):Promise.resolve(this.vehicles())]);if(this.user()){const trips=Array.isArray(tripResult)?tripResult:tripResult.content;this.trips.set(trips);if(!Array.isArray(tripResult))this.queuePage.set(tripResult);this.notices.set(notices);this.drivers.set(drivers);this.vehicles.set(vehicles);this.online.set(true);this.loaded.set(true)}}
   catch(e){this.online.set(false);if(e instanceof ApiError&&e.status===401)this.error.set('Your session expired. Please sign in again.')}
-  finally{this.refreshing=false}
+  finally{this.refreshing=false;if(this.refreshQueued){this.refreshQueued=false;void this.refresh()}}
  }
+ async setQueueRequest(update:Partial<{page:number;size:number;status:string;search:string}>){Object.assign(this.queueRequest,update);await this.refresh()}
  async load(){this.locations.set(await this.request<Location[]>('/locations'));if(this.role==='DISPATCHER')this.drivers.set(await this.request<User[]>('/drivers'));await this.refresh()}
  async act(work:()=>Promise<unknown>,message='Saved.'):Promise<boolean>{
   if(this.busy())return false;this.busy.set(true);this.error.set('');this.success.set('');

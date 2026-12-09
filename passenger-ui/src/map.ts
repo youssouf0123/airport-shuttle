@@ -14,7 +14,7 @@ export class TripMap implements AfterViewInit,OnChanges,OnDestroy {
  private async draw(){
   if(!this.map||!this.layer)return;
   const p=this.trip?.pickup||this.pickup,d=this.trip?.destination||this.destination;
-  const t=this.trip;const signature=JSON.stringify([p?.id,d?.id,t?.via?.id,t?.driverLat,t?.driverLng,t?.status]);if(signature===this.signature)return;this.signature=signature;this.abort?.abort();this.abort=new AbortController();this.layer.clearLayers();if(this.lastTripId!==t?.id){this.lastTripId=t?.id;this.lastVehicle=undefined}
+  const t=this.trip;const signature=JSON.stringify([p?.id,d?.id,t?.via?.id,t?.viaArrived,t?.viaCompleted,t?.driverLat,t?.driverLng,t?.status]);if(signature===this.signature)return;this.signature=signature;this.abort?.abort();this.abort=new AbortController();this.layer.clearLayers();if(this.lastTripId!==t?.id){this.lastTripId=t?.id;this.lastVehicle=undefined}
   const points:L.LatLngTuple[]=[];
   const marker=(loc:{lat:number;lng:number},label:string,title:string)=>{points.push([loc.lat,loc.lng]);const el=document.createElement('span');el.textContent=title;L.marker([loc.lat,loc.lng],{icon:L.divIcon({className:'map-pin pin-'+label,html:label,iconSize:[30,30],iconAnchor:[15,30]}),title}).bindPopup(el).addTo(this.layer!)};
   if(p)marker(p,'P',p.name);if(d)marker(d,'D',d.name);if(t?.via)marker(t.via,'V',t.via.name);
@@ -24,10 +24,10 @@ export class TripMap implements AfterViewInit,OnChanges,OnDestroy {
    const vehicleMarker=L.marker([from.lat,from.lng],{icon:L.divIcon({className:'vehicle-icon',html:'<span class="vehicle-marker" aria-label="Live shuttle">🚐</span>',iconSize:[42,42],iconAnchor:[21,21]}),title:t?.vehicle||'Shuttle'}).addTo(this.layer);
    this.animateVehicle(vehicleMarker,from,vehicle);this.lastVehicle=vehicle;
   }else this.lastVehicle=undefined;
-  const selected=`${t?.id}-${p?.id}-${d?.id}-${t?.via?.id}`;if(points.length&&selected!==this.selected){this.map.fitBounds(L.latLngBounds(points),{padding:[45,45],maxZoom:14});this.selected=selected}
+  const selected=`${t?.id}-${p?.id}-${d?.id}-${t?.via?.id}-${t?.viaCompleted}`;if(points.length&&selected!==this.selected){this.map.fitBounds(L.latLngBounds(points),{padding:[45,45],maxZoom:14});this.selected=selected}
   if(!p||!d){this.caption.set('Bamako / BKO');return}
   const approach=vehicle&&['EN_ROUTE','ARRIVING','BOARDING'].includes(t?.status||'');
-  const route=approach?[vehicle!,p]:[vehicle&&t?.status==='IN_TRANSIT'?vehicle:p,...(t?.via?[t.via]:[]),d];
+  const route=approach?[vehicle!,p]:[vehicle&&t?.status==='IN_TRANSIT'?vehicle:p,...(t?.via&&!t?.viaCompleted?[t.via]:[]),d];
   if(route.some((point,index)=>index>0&&distanceKm(route[index-1],point)>MAX_ROAD_ROUTE_DISTANCE_KM)){this.caption.set('Road route unavailable at this distance. Trip and shuttle locations are shown.');return}
   this.caption.set('Finding road route...');
   try{const data=await this.api.request<{coordinates:number[][];distanceMeters:number;durationSeconds:number}>('/route','POST',{coordinates:route.map(x=>[x.lng,x.lat])});if(this.signature!==signature)return;L.polyline(data.coordinates.map(c=>[c[1],c[0]]),{color:'#087c66',weight:5,opacity:.85}).addTo(this.layer);this.caption.set(`${(data.distanceMeters/1000).toFixed(1)} km · ${Math.ceil(data.durationSeconds/60)} min road estimate${approach?' to pickup':''}`)}catch{if(this.signature===signature)this.caption.set('Road route unavailable. Pickup and destination are shown.')}
