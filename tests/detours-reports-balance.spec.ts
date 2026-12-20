@@ -11,7 +11,7 @@ test('dispatcher previews detours and cannot submit an over-limit group', async 
     if(path==='/api/shared-rides')assignments++;
     const responses:Record<string,unknown>={
       '/api/auth/me':{id:3,name:'Dispatch',role:'DISPATCHER'},
-      '/api/drivers':[{id:5,name:'Test driver'}],
+      '/api/drivers':[{id:5,name:'Test driver',onDuty:1,vehicleId:1}],
       '/api/trips/queue':{content:[],totalPages:0,totalElements:0},
       '/api/shared-rides/candidates':{content:pickups,page:0,totalPages:1,totalElements:2},
       '/api/shared-rides/preview':{allowed:false,riders:[{tripId:1,passengerName:'Passenger 1',directMinutes:10,sharedMinutes:26,extraMinutes:16}]}

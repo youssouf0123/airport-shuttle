@@ -1,0 +1,64 @@
+<details class="fleet-accordion">
+  <summary>
+    <span class="fleet-summary-icon"><ion-icon name="people-outline"/></span>
+    <span>
+      <strong>{{fr?'Personnel':'Staff'}}</strong>
+      <small>{{fr?'Gérer les fonctions et les coordonnées du personnel.':'Manage staff roles and contact information.'}}</small>
+    </span>
+    <b>{{count ?? '—'}}</b>
+  </summary>
+  <div class="fleet-accordion-body">
+    <form class="fleet-form" ngNativeValidate (ngSubmit)="save()">
+      <fieldset [disabled]="saving">
+        <div class="fleet-form-heading">
+          <h2>{{form.id?(fr?'Modifier la fiche':'Edit staff member'):(fr?'Ajouter un membre':'Add staff member')}}</h2>
+        </div>
+        <p class="muted">{{fr?'Cette fiche ne donne aucun accès à l’application.':'Staff records do not grant sign-in access.'}}</p>
+        <div class="form-row">
+          <label>{{'firstName'|tr}}<input name="firstName" required maxlength="50" [(ngModel)]="form.firstName"></label>
+          <label>{{'lastName'|tr}}<input name="lastName" required maxlength="50" [(ngModel)]="form.lastName"></label>
+        </div>
+        <div class="form-row">
+          <label>{{fr?'Fonction':'Role'}}
+            <select name="position" required [(ngModel)]="form.position">
+              <option value="" disabled>{{fr?'Choisir une fonction':'Select a role'}}</option>
+              <option *ngFor="let choice of choices" [value]="choice">{{label(choice)}}</option>
+            </select>
+          </label>
+          <label *ngIf="form.position==='OTHER'">{{fr?'Intitulé du poste':'Job title'}}
+            <input name="title" maxlength="80" [(ngModel)]="form.title">
+          </label>
+        </div>
+        <div class="form-row">
+          <label>{{'phone'|tr}}<input type="tel" name="phone" maxlength="30" [(ngModel)]="form.phone"></label>
+          <label>{{'email'|tr}}<input type="email" name="email" maxlength="190" [(ngModel)]="form.email"></label>
+        </div>
+        <label *ngIf="form.id" class="checkbox-label"><input type="checkbox" name="active" [(ngModel)]="form.active">{{fr?'En activité':'Active staff member'}}</label>
+        <div class="fleet-form-actions">
+          <button class="primary-action" type="submit">{{saving?('saving'|tr):form.id?(fr?'Enregistrer':'Save changes'):(fr?'Ajouter':'Add staff member')}}</button>
+          <button *ngIf="form.id" class="secondary-action" type="button" (click)="edit()">{{'cancel'|tr}}</button>
+        </div>
+      </fieldset>
+      <p role="status" *ngIf="message">{{message}}</p>
+      <p role="alert" *ngIf="error">{{error}}</p>
+    </form>
+    <div class="fleet-record-list">
+      <div class="fleet-list-heading"><h3>{{fr?'Annuaire du personnel':'Staff directory'}}</h3><span>{{directory.total}}</span></div>
+      <directory-search [label]="fr?'Rechercher dans le personnel':'Search staff'"
+        [hint]="fr?'Nom, téléphone ou e-mail':'Name, phone or email'"
+        [applied]="applied" (searched)="find($event)"></directory-search>
+      <div class="fleet-record" *ngFor="let m of directory.members">
+        <span class="fleet-record-icon"><ion-icon name="person-outline"/></span>
+        <span class="fleet-record-main">
+          <strong>{{m.firstName}} {{m.lastName}}</strong>
+          <small>{{m.title || label(m.position)}}{{m.active?'':(fr?' · Inactif':' · Inactive')}}</small>
+          <small *ngIf="m.phone">{{m.phone}}</small><small *ngIf="m.email">{{m.email}}</small>
+        </span>
+        <button class="icon-button" type="button" [disabled]="saving" [attr.aria-label]="(fr?'Modifier ':'Edit ')+m.firstName+' '+m.lastName" (click)="edit(m)"><ion-icon name="create-outline"/></button>
+      </div>
+      <p *ngIf="!loading && !directory.total && !error" class="muted">{{fr?'Aucun membre trouvé.':'No staff members found.'}}</p>
+      <directory-pages [total]="directory.total" [page]="directory.page" [size]="size" [loading]="loading"
+        (go)="load($event)" (resize)="size=$event; load(0)"></directory-pages>
+    </div>
+  </div>
+</details>

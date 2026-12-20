@@ -1,4 +1,5 @@
-import { Component, inject, computed, signal, OnDestroy, effect } from '@angular/core';
+import { Component, inject, computed, signal, untracked, effect } from '@angular/core';
+import { LocationSharing } from './location-sharing';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { IonButton, IonIcon } from '@ionic/angular/standalone';
@@ -15,14 +16,23 @@ import { TripDetail } from './trip-detail';
    <div class="accepted-ride-actions" *ngIf="t.status==='ACCEPTED'"><ion-button *ngIf="canAdvance(t,'EN_ROUTE') && sharedGroupAccepted(t)" (click)="status(t,'EN_ROUTE')" [disabled]="api.busy()">{{next(t)!.label}}<ion-icon slot="end" name="arrow-forward-outline" /></ion-button><ion-button fill="outline" color="danger" (click)="releaseRide(t)" [disabled]="api.busy()"><ion-icon slot="start" name="close-circle-outline" />{{'releaseRide'|tr}}</ion-button></div>
    <ion-button *ngIf="next(t) && t.status!=='ASSIGNED' && t.status!=='ACCEPTED' && canAdvance(t,next(t)!.status)" expand="block" (click)="status(t,next(t)!.status)" [disabled]="api.busy()">{{next(t)!.label}}<ion-icon slot="end" name="arrow-forward-outline" /></ion-button>
    <ion-button *ngIf="t.status==='ARRIVING'" fill="outline" color="danger" expand="block" (click)="noShowTarget=t" [disabled]="api.busy() || !canReportNoShow(t)">{{'reportNoShow'|tr}}</ion-button><small *ngIf="t.status==='ARRIVING' && !canReportNoShow(t)">{{'noShowWait'|tr:{minutes:noShowGraceMinutes(t)} }}</small>
-   <div class="location-controls" *ngIf="canShare(t)"><ion-button fill="outline" (click)="sharingId()===t.id ? stopSharing() : share(t)" [disabled]="sharingId()!==null && sharingId()!==t.id"><ion-icon slot="start" name="location-outline" />{{sharingId()===t.id ? 'Stop location sharing' : 'Share live location'}}</ion-button><span class="muted">{{sharingId()===t.id ? gpsMessage() : 'Location sharing is off'}}</span><label>ETA override (minutes)<input type="number" [(ngModel)]="etaOverride" min="0" max="240" placeholder="Automatic"></label><ion-button fill="clear" *ngIf="sharingId()===t.id" (click)="resend()">Update ETA</ion-button></div>
+   <div class="location-controls" *ngIf="canShare(t)&&gps.fix()"><label>ETA override (minutes)<input type="number" [(ngModel)]="etaOverride" min="0" max="240" placeholder="Automatic"></label><ion-button fill="clear" (click)="resend()">Update ETA</ion-button></div>
   </div><trip-detail [trip]="t" /></section></div>
  <ng-template #noTrips><div class="empty"><ion-icon name="calendar-outline" /><h2>No routes scheduled</h2><p>{{allDates() ? 'Your assignments will appear here.' : 'No trips for this date.'}}</p><ion-button *ngIf="!allDates()" fill="outline" (click)="allDates.set(true)">View all dates</ion-button></div></ng-template><div class="confirm-backdrop" *ngIf="declineTarget" (click)="declineTarget=null"><section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="driver-decline-title" (click)="$event.stopPropagation()"><div class="confirm-dialog-icon"><ion-icon name="help-circle-outline" /></div><h2 id="driver-decline-title">{{'decline'|tr}}?</h2><p>{{'declineConfirm'|tr}}</p><div class="confirm-dialog-actions"><button type="button" class="text-button" (click)="declineTarget=null">{{'no'|tr}}</button><ion-button color="danger" (click)="confirmDecline()" [disabled]="api.busy()">{{'yes'|tr}}</ion-button></div></section></div><div class="confirm-backdrop" *ngIf="releaseTarget" (click)="releaseTarget=null"><section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="driver-release-title" (click)="$event.stopPropagation()"><div class="confirm-dialog-icon"><ion-icon name="help-circle-outline" /></div><h2 id="driver-release-title">{{'releaseRideTitle'|tr}}</h2><p>{{'releaseRideConfirm'|tr}}</p><div class="confirm-dialog-actions"><button type="button" class="text-button" (click)="releaseTarget=null">{{'no'|tr}}</button><ion-button color="danger" (click)="confirmRelease()" [disabled]="api.busy()">{{'yes'|tr}}</ion-button></div></section></div><div class="confirm-backdrop" *ngIf="noShowTarget" (click)="noShowTarget=null"><section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="driver-no-show-title" (click)="$event.stopPropagation()"><div class="confirm-dialog-icon"><ion-icon name="help-circle-outline" /></div><h2 id="driver-no-show-title">{{'noShowTitle'|tr}}</h2><p>{{'noShowConfirm'|tr}}</p><div class="confirm-dialog-actions"><button type="button" class="text-button" (click)="noShowTarget=null">{{'no'|tr}}</button><ion-button color="danger" (click)="confirmNoShow()" [disabled]="api.busy()">{{'yes'|tr}}</ion-button></div></section></div>`})
- export class Driver implements OnDestroy {
+ export class Driver {
  declineTarget:Trip|null=null;releaseTarget:Trip|null=null;noShowTarget:Trip|null=null;
- api=inject(Api);i18n=inject(I18n);label=statusLabel;active=isActive;date=signal(new Date().toLocaleDateString('en-CA'));allDates=signal(false);selectedId=signal<number|null>(null);sharingId=signal<number|null>(null);gpsMessage=signal(this.i18n.text('waitingGps'));watchId:number|null=null;etaOverride:number|null=null;lastPosition:GeolocationPosition|null=null;lastSent=0;sending=false;lastEtaAt=0;lastEta:number|null=null;sharedItinerary:any[]=[];private itineraryKey='';
+ api=inject(Api);i18n=inject(I18n);label=statusLabel;active=isActive;date=signal(new Date().toLocaleDateString('en-CA'));allDates=signal(false);selectedId=signal<number|null>(null);gps=inject(LocationSharing);etaOverride:number|null=null;sending=false;lastEtaAt=0;lastEta:number|null=null;sharedItinerary:any[]=[];private itineraryKey='';
  visible=computed(()=>this.api.trips().filter(t=>this.allDates()||new Date(t.pickupAt).toLocaleDateString('en-CA')===this.date()||this.needsCompletion(t)||t.id===this.selectedId()));selected=computed(()=>this.visible().find(t=>t.id===this.selectedId())||this.visible().find(t=>this.needsCompletion(t))||this.visible().find(isActive)||this.visible()[0]||null);completed=computed(()=>this.visible().filter(t=>t.status==='COMPLETED').length);
- constructor(){effect(()=>{const id=this.sharingId();if(id&&!this.api.trips().some(t=>t.id===id&&this.canShare(t)))this.stopSharing()});effect(()=>{const trip=this.selected();const key=trip?.sharedGroupId?trip.id+':'+this.api.trips().filter(t=>t.sharedGroupId===trip.sharedGroupId).map(t=>t.id+'-'+t.version).join(','):'';
+ constructor(){
+  let previous='';
+  effect(()=>{
+   const fix=this.gps.fix();
+   const t=this.selected();
+   const key=t?.id+':'+t?.status+':'+t?.version;
+   if(previous!==key){this.etaOverride=null;this.etaKey='';this.lastEtaAt=0;previous=key}
+   if(fix&&t&&this.canShare(t)&&Date.now()-this.lastEtaAt>=60000)untracked(()=>void this.send(fix));
+  });
+  effect(()=>{const trip=this.selected();const key=trip?.sharedGroupId?trip.id+':'+this.api.trips().filter(t=>t.sharedGroupId===trip.sharedGroupId).map(t=>t.id+'-'+t.version).join(','):'';
  if(key===this.itineraryKey)return;this.itineraryKey=key;this.sharedItinerary=[];if(key&&trip)void this.loadSharedItinerary(trip.id,key)})}
  async loadSharedItinerary(tripId:number,key:string){try{const stops=await this.api.request<any[]>(`/trips/${tripId}/shared-itinerary`);if(key===this.itineraryKey)this.sharedItinerary=stops}catch(e){if(key!==this.itineraryKey)return;this.itineraryKey='';this.api.error.set(e instanceof Error?e.message:this.i18n.text('couldNotLoad'))}}
  isSharedStopComplete(stop:any){const trip=this.api.trips().find(item=>item.id===stop.tripId);if(!trip)return true;if(stop.type==='VIA')return trip.viaCompleted||!isActive(trip);return stop.type==='PICKUP'?['IN_TRANSIT','COMPLETED','CANCELLED'].includes(trip.status):['COMPLETED','CANCELLED'].includes(trip.status)}
@@ -31,7 +41,33 @@ import { TripDetail } from './trip-detail';
  otherSharedTrips(trip:Trip){return trip.sharedGroupId?this.api.trips().filter(item=>item.sharedGroupId===trip.sharedGroupId&&item.id!==trip.id&&isActive(item)).sort((a,b)=>a.pickupAt.localeCompare(b.pickupAt)):[]}
  sharedGroupAccepted(trip:Trip){if(!trip.sharedGroupId)return true;const group=this.api.trips().filter(item=>item.sharedGroupId===trip.sharedGroupId&&isActive(item));return group.length>0&&group.every(item=>!['ASSIGNED','REQUESTED'].includes(item.status))}
  canAdvance(trip:Trip,nextStatus:string){if(!trip.sharedGroupId)return true;const stop=this.nextSharedStop();if(nextStatus==='EN_ROUTE')return this.sharedGroupAccepted(trip)&&!!stop&&stop.type==='PICKUP'&&stop.tripId===trip.id;if(nextStatus==='ARRIVED_AT_STOP'||nextStatus==='CONFIRM_STOP')return stop?.type==='VIA'&&stop.tripId===trip.id;if(nextStatus==='COMPLETED')return !!stop&&(stop.type==='DROPOFF'&&stop.tripId===trip.id);return true}
- navigationToStop(stop:any){const trip=this.api.trips().find(item=>item.id===stop.tripId);if(!trip)return '#';const location=stop.type==='PICKUP'?trip.pickup:(stop.type==='VIA'&&trip.via?trip.via:trip.destination);return `https://www.google.com/maps/dir/?api=1&destination=${location.lat},${location.lng}&travelmode=driving`}
+ private stopLocation(stop:any){
+  const trip=this.api.trips().find(item=>item.id===stop.tripId);
+  if(!trip)return null;
+  return stop.type==='PICKUP'?trip.pickup:(stop.type==='VIA'?trip.via:trip.destination);
+ }
+ navigationToStop(stop:any){
+  const location=this.stopLocation(stop);
+  return location?`https://www.google.com/maps/dir/?api=1&destination=${location.lat},${location.lng}&travelmode=driving`:'#';
+ }
+ private etaKey='';
+ private etaStops(t:Trip):number[][]{
+  if(!t.sharedGroupId){
+   const dest=t.status!=='IN_TRANSIT'?t.pickup:(t.via&&!t.viaCompleted?t.via:t.destination);
+   return [[dest.lng,dest.lat]];
+  }
+  // Include prior shared stops so this rider never gets another rider's arrival time.
+  const stops:number[][]=[];
+  for(const stop of this.sharedItinerary){
+   if(this.isSharedStopComplete(stop))continue;
+   const trip=this.api.trips().find(item=>item.id===stop.tripId);
+   const place=this.stopLocation(stop);
+   if(!place||trip?.sharedGroupId!==t.sharedGroupId)return [];
+   stops.push([place.lng,place.lat]);
+   if(stop.tripId===t.id)return stops;
+  }
+  return [];
+ }
  openSharedStop(stop:any){const trip=this.api.trips().find(item=>item.id===stop.tripId);if(trip)this.selectedId.set(trip.id)}
  acceptSharedRide(trip:Trip){this.status(trip,'ACCEPTED')}
  needsCompletion(t:Trip){return ['EN_ROUTE','ARRIVING','BOARDING','IN_TRANSIT'].includes(t.status)}
@@ -46,14 +82,32 @@ import { TripDetail } from './trip-detail';
  async confirmRelease(){const t=this.releaseTarget;if(!t)return;const ok=await this.api.act(()=>this.api.request('/trips/'+t.id+'/status','PUT',{status:'REQUESTED',version:t.version}),this.i18n.text('rideReleasedToDispatch'));if(ok)this.releaseTarget=null}
  navigation(t:Trip){const stop=t.sharedGroupId?this.nextSharedStop():null;if(stop)return this.navigationToStop(stop);const destination=t.status!=='IN_TRANSIT'?t.pickup:(t.via&&!t.viaCompleted?t.via:t.destination);return `https://www.google.com/maps/dir/?api=1&destination=${destination.lat},${destination.lng}&travelmode=driving`}
  canShare(t:Trip){return ['EN_ROUTE','ARRIVING','BOARDING','IN_TRANSIT'].includes(t.status)}
- share(t:Trip){if(!navigator.geolocation){this.api.error.set('Geolocation is not available in this browser.');return}this.stopSharing();this.sharingId.set(t.id);this.lastSent=0;this.lastEtaAt=0;this.lastEta=null;this.gpsMessage.set('Waiting for GPS...');this.watchId=navigator.geolocation.watchPosition(p=>{this.lastPosition=p;if(Date.now()-this.lastSent>8000)this.send(p)},e=>{this.api.error.set(e.code===1?'Location access was denied. Enable it in your browser settings.':'GPS is unavailable. Check location settings and try again.');this.stopSharing()},{enableHighAccuracy:true,maximumAge:5000,timeout:15000})}
- async send(p:GeolocationPosition){const t=this.api.trips().find(t=>t.id===this.sharingId());if(!t||this.sending)return;this.sending=true;this.lastSent=Date.now();try{
+ async send(p:GeolocationPosition){
+  const t=this.selected();
+  if(!t||!this.canShare(t)||this.sending)return;
+  this.sending=true;
+  try{
   let eta=this.etaOverride;
   if(eta!==null&&(!Number.isInteger(eta)||eta<0||eta>240))throw new Error('ETA must be a whole number between 0 and 240.');
-  if(eta===null){const dest=t.status==='IN_TRANSIT'?t.destination:t.pickup;if(Date.now()-this.lastEtaAt>=60000||this.lastEta===null){try{const route=await this.api.request<{durationSeconds:number}>('/route','POST',{coordinates:[[p.coords.longitude,p.coords.latitude],[dest.lng,dest.lat]]});this.lastEta=Math.min(240,Math.ceil(route.durationSeconds/60));this.lastEtaAt=Date.now()}catch{this.lastEtaAt=Date.now()}}eta=this.lastEta}
-  if(this.sharingId()!==t.id)return;await this.api.request('/trips/'+t.id+'/location','PUT',{lat:p.coords.latitude,lng:p.coords.longitude,etaMinutes:eta});this.gpsMessage.set('GPS updated '+new Date().toLocaleTimeString());await this.api.refresh();
+  const stops=this.etaStops(t);
+  const key=JSON.stringify([t.id,stops]);
+  if(key!==this.etaKey){this.etaKey=key;this.lastEta=null;this.lastEtaAt=0}
+  if(eta===null&&stops.length){
+   if(Date.now()-this.lastEtaAt>=60000){
+    try{
+     const route=await this.api.request<{durationSeconds:number}>('/route','POST',
+       {coordinates:[[p.coords.longitude,p.coords.latitude],...stops]});
+     this.lastEta=Math.min(240,Math.ceil(route.durationSeconds/60));
+    }catch{this.lastEta=null}
+    this.lastEtaAt=Date.now();
+   }
+   eta=this.lastEta;
+  }
+  const current=this.selected();
+  if(this.gps.fix()!==p||current?.id!==t.id||key!==JSON.stringify([current.id,this.etaStops(current)])){this.lastEtaAt=0;return}
+  const update=await this.api.request<Trip>('/trips/'+t.id+'/location','PUT',{lat:p.coords.latitude,lng:p.coords.longitude,etaMinutes:eta,etaOnly:true});if(this.selected()?.id!==t.id)return;
+  this.api.trips.update(rows=>rows.map(row=>row.id===update.id&&row.version===update.version?update:row));
+  this.lastEtaAt=Date.now();
  }catch(e){this.api.error.set(e instanceof Error?e.message:'Location update failed.')}finally{this.sending=false}}
- resend(){if(this.lastPosition)this.send(this.lastPosition)}
- stopSharing(){if(this.watchId!==null)navigator.geolocation.clearWatch(this.watchId);this.watchId=null;this.sharingId.set(null)}
- ngOnDestroy(){this.stopSharing()}
+ resend(){const fix=this.gps.fix();if(fix)void this.send(fix)}
 }

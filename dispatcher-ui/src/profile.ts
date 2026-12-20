@@ -9,12 +9,11 @@ import { I18n, TranslatePipe } from './i18n';
 @Component({selector:'profile-view',standalone:true,imports:[CommonModule,RouterLink,IonIcon,TranslatePipe],template:`
  <section class="profile-page"><div class="profile-heading"><a routerLink="/" class="back-link" aria-label="{{'back'|tr}}"><ion-icon name="arrow-back-outline" /></a><h1>{{'profile'|tr}}</h1></div>
   <div class="profile-identity"><div class="profile-avatar" [class.has-image]="api.avatar()"><img *ngIf="api.avatar() as avatar" [src]="avatar" alt=""><span *ngIf="!api.avatar()">{{initials()}}</span></div><h2>{{api.user()?.name}}</h2><a routerLink="/profile/info">{{'editProfile'|tr}}</a></div>
-  <section class="profile-stats"><div><strong>{{trips()}}</strong><span>{{'rides'|tr}}</span></div><div><strong>{{completed()}}</strong><span>{{'completed'|tr}}</span></div><div><strong>{{api.user()?.role | titlecase}}</strong><span>{{'accountType'|tr}}</span></div></section>
+  <section class="profile-stats"><div><strong>{{api.queuePage()?.activeCount ?? '—'}}</strong><span>{{'activeTrips'|tr}}</span></div><div><strong>{{api.queuePage()?.completedTodayCount ?? '—'}}</strong><span>{{'completedToday'|tr}}</span></div><div><strong>{{api.user()?.role | titlecase}}</strong><span>{{'accountType'|tr}}</span></div></section>
   <h2 class="profile-section-title">{{'accountSettings'|tr}}</h2><a routerLink="/profile/info" class="profile-setting"><ion-icon name="person-outline" /><span><strong>{{'yourInfo'|tr}}</strong><small>{{'updateYourInfo'|tr}}</small></span><ion-icon name="chevron-forward-outline" /></a>
  </section>`})
 export class Profile {
  api=inject(Api);private router=inject(Router);private i18n=inject(I18n);
- trips(){return this.api.trips().length} completed(){return this.api.trips().filter(t=>t.status==='COMPLETED').length}
  initials(){return (this.api.user()?.name||'A').split(' ').map(n=>n[0]).join('').slice(0,2).toUpperCase()}
 }
 

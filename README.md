@@ -2,6 +2,13 @@
 
 Three Ionic Angular web interfaces connected to one Spring Boot application and MySQL database. No Capacitor, iOS, Android, or native application projects are included.
 
+## Fleet operations
+
+- Drivers start **Offline**. Enable **Driver → Settings → Location Sharing**, choose **Online**, and grant browser location permission. Use HTTPS or localhost. Finish or release accepted rides before going off duty. Break and Offline suspend new assignments and leave existing trips intact. After five minutes without a heartbeat, go online again.
+- **Dispatcher → Live map** shows active stops and recent positions. Sharing starts automatically when online. Passengers see their assigned driver from acceptance until release, cancellation or completion. Keep Driver open and visible for availability and position updates. Map positions expire after two minutes.
+- Managers and administrators can open **Dispatcher → Fleet care** to record maintenance and set expiry dates on uploaded licenses and vehicle documents. Missing dates are listed separately. Alerts appear in the app within 30 days of expiry or scheduled service, or within 500 km of the next service mileage.
+- A positive service cost creates an expense in company finance. Enter zero if the same cost was already recorded separately.
+
 ## Open locally
 
 - Passenger: http://localhost:8088/passenger/
@@ -73,7 +80,7 @@ These custom domains keep the apps and API on the same site so session cookies w
 1. Passenger chooses pickup, destination, flight, pickup time, passenger count, luggage, and optional notes, then requests a ride.
 2. Dispatcher sees each driver's vehicle seat capacity and any trip within the 90-minute assignment window before assigning. The backend enforces both checks. Drivers can hold future assignments but only operate one trip at a time.
 3. Driver accepts or declines. Declines return the request to dispatch. Acceptance enables the ordered progression below.
-4. Driver starts toward pickup and explicitly enables browser location sharing. Road-based ETA is calculated when routing is available; the driver can enter an ETA override.
+4. Driver starts toward pickup with automatic location sharing. Road-based ETA is calculated when routing is available; the driver can enter an ETA override.
 5. Passenger sees trip/location updates, receives an alert when the driver marks arrived, and can see the live wait timer. Browser push is opt-in.
 6. Driver completes boarding, transit, and completion. Passenger history retains the trip and offers a downloadable text receipt.
 
@@ -110,7 +117,7 @@ The tests cover the complete cross-role trip flow, role/ownership boundaries, in
 ## Operational boundaries
 
 - This is a working local web implementation. Sample operations use Bamako, Mali and Aéroport International Président Modibo Keïta-Sénou (BKO), with airport zones, Bamako landmarks, and hotels. Locations live in MySQL and are updated by Flyway migrations. Pickup inputs and displayed times use the browser's local time zone.
-- Fares use road distance at USD 1/km and the cached daily USD-to-XOF rate; the quote and rate are saved on the trip. The older USD 45 plus USD 8 per additional passenger wording was stale. Receipts are trip records, not proof of payment. No payment processor or live airline/flight-status feed is connected; payments and flight-driven pickup changes remain inactive until a provider and credentials are configured.
+- Fares use road distance at USD 1/km and the cached daily USD-to-CFA rate; the quote and rate are saved on the trip. The older USD 45 plus USD 8 per additional passenger wording was stale. Receipts are trip records, not proof of payment. No payment processor or live airline/flight-status feed is connected; payments and flight-driven pickup changes remain inactive until a provider and credentials are configured.
 - Maps use OpenStreetMap tiles and the public OSRM routing service. Estimates do not include live traffic. External map/routing availability is not guaranteed; the UI reports route failures and retains location markers. Configure a contracted routing/tile provider before operating at scale.
 - Browser GPS requires permission and a secure context (HTTPS, or localhost). The driver's page must remain active; browsers may suspend background location. Native/background tracking is intentionally deferred.
 - Web Push uses generated VAPID keys persisted in MySQL, real browser subscriptions, encrypted messages, a retry queue, and a service worker. Provider delivery depends on browser/OS permissions and connectivity. Automated tests validate generation, encryption, retries, and handling with simulated provider responses; delivery to a real unattended device still requires an operator/device test. Configure the VAPID contact before deployment.
@@ -130,3 +137,39 @@ All mutations require `X-Shuttle-Request: 1`; the browser also sends `X-Shuttle-
 - `GET /api/health`
 
 Technology references: [Ionic Angular](https://ionicframework.com/docs/angular/overview), [Angular compatibility](https://angular.dev/reference/versions), [Spring Boot](https://docs.spring.io/spring-boot/3.5/reference/index.html), [Leaflet](https://leafletjs.com/reference.html), [OSRM](https://project-osrm.org/docs/v5.24.0/api/).
+
+## Local reliability checks and operations
+
+Build with `npm run build`. Run `npm run test:reliability` with Python 3.10+, JDK, Maven and MySQL 8+ command-line tools on PATH. This starts disposable local MySQL and API processes, runs the backend tests, creates synthetic rides and independent authenticated sessions, and compares pool limits. To repeat the larger read test after building, run
+
+```sh
+python3 -B scripts/reliability.py --pools 8 5 8 --sessions 40 --rounds 48
+```
+
+The workload reads active passenger and driver trips, dispatcher queue pages and notifications. Login is outside the timed phase. Results measure the current machine. Test GPS writes, payments, SSE connections and sustained traffic separately before using these numbers for production sizing.
+
+### Health and metrics
+
+- `GET /api/health` checks application readiness and a database query. A failed check returns 503.
+- `GET /api/operations/metrics` requires a dispatcher session. It returns process-lifetime counts, average latency in milliseconds and current pool usage. Long-lived event streams are excluded.
+- The rolling application log defaults to `.runtime/application.log` when the backend starts from `airport-shuttle-ws`. It records one-minute summaries and slow requests (at least one second). Set `SHUTTLE_LOG` to an absolute path for another installation. The launcher's separate console output is in `.runtime/server.log`.
+- Set `DB_POOL_MAX` and `DB_POOL_MIN` to change the defaults of 8 and 2. The connection acquisition timeout is five seconds. Allow headroom for other applications and backups.
+- The route service pauses calls after three consecutive failures and retries on demand after 30 seconds. A fare can use an approximate distance while routing is unavailable. FX refresh failures retain the previous rate and retry after 15 minutes. No automated retries send funds.
+- Dispatcher payouts carry a request ID scoped to the dispatcher. A matching retry returns the original reference. A conflicting retry is rejected. Existing settlement checks and receipt-based payment and refund controls still apply.
+
+### macOS scheduling and backups
+
+`npm run ops:install` installs two per-user LaunchAgents on this Mac. They run while the user is signed in. `npm run ops:uninstall` removes both jobs and keeps existing archives. Reinstall after moving the project or Python interpreter.
+
+- The watcher checks localhost every minute. Three consecutive failures, a subsequent recovery, or a backend alert produce a local notification and an entry in `.runtime/alerts.log`. Backend alerts cover routing outages, at least three server errors or ten slow requests in a minute, and pool waiters at sampling time. See `.runtime/health.json` for the most recent check and `.runtime/operations.log` for scheduler errors.
+- Daily backups run at 03:15 Mac local time. Run `npm run backup` for an immediate backup. The script accepts a local MySQL URL and reads credentials from the environment or the project .env. Avoid schema migrations while a backup runs.
+- Each dump is restored into a disposable socket-only MySQL server before publication. The check reads core tables, checks for orphaned passenger trips and verifies that sessions and account-action tokens were excluded. `npm run backup:verify` repeats the drill on the latest archive without overwriting the live database.
+- The default location is `.runtime/backups`. To change it, set `SHUTTLE_BACKUPS` to a private directory with mode 0700. The latest 14 verified archives are kept. They are compressed, **unencrypted** and contain sensitive records. Use encrypted storage and a separate off-device backup before production. These jobs do not back up the iMac from another machine.
+
+## Performance and recovery
+
+See [Performance checks](PERFORMANCE.md) for the local benchmark, recovery behavior and rollout checks. Dispatcher users can open **System health** to view recent errors, slow requests, database pool use and Java heap usage.
+
+## Production readiness
+
+Use the [release checklist](READINESS.md) for access setup, financial reconciliation, monitoring, recovery drills, phone-layout tests and rollback. The first administrator requires an explicit operator decision. A staff job title never grants application access.

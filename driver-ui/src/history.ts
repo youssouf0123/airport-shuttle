@@ -19,6 +19,7 @@ export class DriverHistory {
  get maxPages(){return Math.max(1,this.result?.totalPages||0)}
  constructor(){void this.load(0)}
  setStatus(status:string){this.status=status;void this.load(0)}
+ ngOnDestroy(){clearTimeout(this.timer);this.requestId++}
  searchChanged(){clearTimeout(this.timer);this.timer=setTimeout(()=>void this.load(0),250)}
  async load(page:number){const id=++this.requestId;this.page=Math.max(0,page);this.loading=true;const params=new URLSearchParams({status:this.status,search:this.search,page:String(this.page),size:String(this.size)});if(this.from)params.set('from',this.from);if(this.to)params.set('to',this.to);try{const result=await this.api.request<HistoryPage>('/history/driver?'+params);if(id!==this.requestId)return;this.result=result;this.selected=result.content.find(row=>row.trip.id===this.selected?.trip.id)||result.content[0]||null}catch(e){this.api.error.set(e instanceof Error?e.message:'Could not load trip history.')}finally{if(id===this.requestId)this.loading=false}}
 }

@@ -1,0 +1,108 @@
+<div class="page-heading">
+  <div><div class="eyebrow">{{'operations'|tr}}</div><h1>{{fr?'Finances de l’entreprise':'Company finances'}}</h1></div>
+  <button class="accent" *ngIf="!editing" (click)="editing=true" [disabled]="!report">+ {{fr?'Ajouter une dépense':'Add expense'}}</button>
+</div>
+<p role="alert" *ngIf="error">{{error}}</p>
+<p role="status" *ngIf="message">{{message}}</p>
+<form *ngIf="editing" ngNativeValidate (ngSubmit)="save()">
+  <h2>{{fr?'Nouvelle dépense':'New expense'}}</h2>
+  <p>{{fr?'Enregistrez les versements aux chauffeurs et au personnel dans Revenus. Ils sont inclus automatiquement.':'Record driver and staff payouts in Earnings. Both are included automatically.'}}</p>
+  <fieldset [disabled]="saving">
+    <label>Date<input type="date" name="date" required [max]="today" [(ngModel)]="draft.date"></label>
+    <label>{{fr?'Catégorie':'Category'}}<select name="category" [(ngModel)]="draft.category" (ngModelChange)="draft.vehicleId=null">
+      <option *ngFor="let key of keys" [ngValue]="key">{{label(key)}}</option>
+    </select></label>
+    <label>{{fr?'Véhicule':'Vehicle'}}
+      <select name="vehicle" [(ngModel)]="draft.vehicleId" [required]="draft.category!=='OTHER'">
+        <option [ngValue]="null">{{draft.category==='OTHER'?(fr?'Entreprise':'Company'):(fr?'Choisir un véhicule':'Select a vehicle')}}</option>
+        <option *ngFor="let v of report?.vehicles" [ngValue]="v.id">{{v.label}}</option>
+      </select>
+    </label>
+    <label>{{fr?'Montant':'Amount'}} (CFA)<input type="number" name="amount" required min="1" max="999999999999" step="1" [(ngModel)]="draft.amount"></label>
+    <label class="full">Description<input name="description" required maxlength="300" [(ngModel)]="draft.description"></label>
+    <div class="actions full">
+      <button type="submit" class="accent" [disabled]="!draft.description.trim()">{{fr?'Enregistrer':'Record expense'}}</button>
+      <button type="button" (click)="cancel()">{{fr?'Annuler':'Cancel'}}</button>
+    </div>
+  </fieldset>
+</form>
+<form class="filters" ngNativeValidate (ngSubmit)="search()">
+  <label>{{'dateFrom'|tr}}<input type="date" name="from" required [(ngModel)]="from"></label>
+  <label>{{'dateTo'|tr}}<input type="date" name="to" required [(ngModel)]="to"></label>
+  <button class="accent" type="submit">{{'search'|tr}}</button>
+  <div class="actions">
+    <button type="button" (click)="preset('today')">{{fr?'Aujourd’hui':'Today'}}</button>
+    <button type="button" (click)="preset('month')">{{fr?'Ce mois':'This month'}}</button>
+    <button type="button" (click)="preset('year')">{{fr?'Cette année':'This year'}}</button>
+  </div>
+</form>
+<p *ngIf="loading" role="status">{{fr?'Chargement…':'Loading…'}}</p>
+<ng-container *ngIf="report as r">
+  <div class="metrics">
+    <section>{{fr?'Courses terminées':'Completed rides'}}<strong>{{r.rides}}</strong></section>
+    <section>{{fr?'Recettes brutes':'Gross fares'}}<strong>{{money(r.fares)}}</strong></section>
+    <section>{{fr?'Coûts enregistrés':'Recorded costs'}}<strong>{{r.incomplete?'—':money(costs(r))}}</strong></section>
+    <section class="focus">{{fr?'Bénéfice estimé':'Estimated profit'}}<strong>{{r.incomplete?'—':money(r.fares-costs(r))}}</strong></section>
+  </div>
+  <p>{{fr?'Bénéfice estimé = tarifs des courses terminées, même impayées, moins les coûts enregistrés. Les encaissements et remboursements sont présentés séparément.':'Estimated profit uses completed fares, including unpaid fares, minus recorded costs. Collections and refunds are shown separately.'}}</p>
+  <div class="split">
+    <section>
+      <h2>{{fr?'Coûts':'Cost breakdown'}}</h2>
+      <div>{{fr?'Versements aux chauffeurs':'Driver payouts'}}<b>{{r.incomplete?'—':money(r.payouts)}}</b></div>
+      <div>{{label('STAFF')}}<b>{{money(r.staff)}}</b></div>
+      <div>{{fr?'Véhicules':'Fleet expenses'}}<b>{{money(r.fleet)}}</b></div>
+      <div>{{fr?'Autres frais':'Other company expenses'}}<b>{{money(r.overhead)}}</b></div>
+      <p *ngIf="r.incomplete">{{fr?'Conversion incomplète des versements en dollars.':'Some dollar payouts lack conversion data. Costs and profit are unavailable.'}}</p>
+      <p *ngIf="r.usdCount && !r.incomplete">{{fr?'Conversion enregistrée en CFA lors du versement.':'Dollar payouts use their saved CFA amounts.'}}</p>
+    </section>
+    <section>
+      <h2>{{fr?'Encaissements':'Cash flow'}}</h2>
+      <div>{{fr?'Paiements confirmés':'Confirmed payments'}}<b>{{money(r.payments)}}</b></div>
+      <div>{{fr?'Remboursements':'Refunds'}}<b>{{money(r.refunds)}}</b></div>
+      <div>{{fr?'Encaissements nets':'Net collections'}}<b>{{money(r.payments-r.refunds)}}</b></div>
+      <div>{{fr?'Solde après coûts':'After recorded costs'}}<b>{{r.incomplete?'—':money(r.payments-r.refunds-costs(r))}}</b></div>
+    </section>
+  </div>
+  <div class="split">
+    <section>
+      <h2>{{fr?'Rapprochement des courses':'Ride reconciliation'}}</h2>
+      <p>{{fr?'Courses terminées pendant la période, tous les encaissements confirmés à ce jour inclus.':'Rides completed in this period, including all confirmed collections and refunds to date.'}}</p>
+      <div>{{fr?'Courses à vérifier':'Rides to review'}}<b>{{r.unmatched}}</b></div>
+      <div>{{fr?'Montant à collecter':'Uncollected fares'}}<b>{{money(r.outstanding)}}</b></div>
+      <div>{{fr?'Trop-perçu':'Excess collections'}}<b>{{money(r.excess)}}</b></div>
+    </section>
+    <section>
+      <h2>{{fr?'Contrôles de la période':'Period checks'}}</h2>
+      <div>{{fr?'Opérations encore en attente':'Transactions still pending'}}<b>{{r.pendingTransactions}}</b></div>
+      <div>{{fr?'Écarts de versements chauffeurs':'Driver payout allocation mismatches'}}<b>{{r.allocationErrors}}</b></div>
+      <p>{{fr?'Les paiements en attente sont exclus des encaissements.':'Pending amounts are excluded from collections. Payouts are checked against their ride allocations.'}}</p>
+    </section>
+  </div>
+  <section>
+    <h2>{{fr?'Registre des dépenses':'Expense records'}}</h2>
+    <div class="filters">
+      <label>{{fr?'Filtrer les dépenses':'Filter expenses'}}
+        <select [(ngModel)]="vehicle" (ngModelChange)="load(0)">
+          <option [ngValue]="null">{{fr?'Toutes les dépenses':'All expenses'}}</option>
+          <option *ngFor="let v of r.vehicles" [ngValue]="v.id">{{v.label}}</option>
+        </select>
+      </label>
+      <b>{{fr?'Sous-total':'Subtotal'}} · {{money(r.subtotal)}}</b>
+    </div>
+    <div class="ledger">
+      <table>
+        <thead><tr><th>Date</th><th>{{fr?'Catégorie':'Category'}}</th><th>{{fr?'Véhicule':'Vehicle'}}</th><th>Description</th><th>{{fr?'Montant':'Amount'}}</th></tr></thead>
+        <tbody>
+          <tr *ngFor="let e of r.expenses"><td>{{e.spentOn}}</td><td>{{label(e.category)}}</td><td>{{vehicleName(e.vehicleId)}}</td><td>{{e.description}}</td><td>{{money(e.amount)}}</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p *ngIf="!r.total">{{fr?'Aucune dépense pour cette sélection.':'No expenses match this selection.'}}</p>
+    <div class="actions pager" *ngIf="r.total">
+      <label>{{'rowsPerPage'|tr}}<select [(ngModel)]="size" (ngModelChange)="load(0)"><option *ngFor="let n of [5,10,20]" [ngValue]="n">{{n}}</option></select></label>
+      <button [disabled]="loading || !page" (click)="load(page-1)">{{'previous'|tr}}</button>
+      <span>{{page+1}} / {{pages}}</span>
+      <button [disabled]="loading || page+1>=pages" (click)="load(page+1)">{{'nextPage'|tr}}</button>
+    </div>
+  </section>
+</ng-container>

@@ -1,4 +1,4 @@
-import { Injectable, InjectionToken, inject, signal, effect } from '@angular/core';
+import { untracked, Injectable, InjectionToken, inject, signal, effect } from '@angular/core';
 export const ROLE = new InjectionToken<string>('role');
 export interface User { id:number;name:string;email:string;phone:string|null;role:string;vehicle:string;vehicleId:number|null;vehicleLabel:string|null;seats:number;luggageCapacity:number }
 export interface Vehicle { id:number;year:number;make:string;model:string;color:string;doors:string;seatbelts:number;wheelchairRamp:boolean;licensePlate:string|null;vin:string|null;engineType:string|null;mileage:number|null;active:boolean;driverId:number|null;driverName:string|null;driverPhone:string|null }
@@ -16,33 +16,71 @@ export class ApiError extends Error {constructor(message:string,public status:nu
 @Injectable({providedIn:'root'})
 export class Api {
  role=inject(ROLE);user=signal<User|null>(null);avatar=signal<string|null>(null);trips=signal<Trip[]>([]);locations=signal<Location[]>([]);drivers=signal<User[]>([]);vehicles=signal<Vehicle[]>([]);notices=signal<Notice[]>([]);
- error=signal('');success=signal('');busy=signal(false);online=signal(true);loaded=signal(false);private refreshing=false;
+ error=signal('');success=signal('');busy=signal(false);online=signal(true);loaded=signal(false);private refreshing=false;private refreshQueued=false;
+ private session=0;
+ private accountHeaders():Record<string,string>{
+  const user=this.user();
+  return user?{'X-Shuttle-Account':String(user.id)}:{};
+ }
+ private checkSession(session:number){
+  if(session!==this.session)throw new DOMException('Account changed','AbortError');
+ }
+ private setAvatar(value:string|null){
+  const previous=untracked(this.avatar);
+  if(previous!==value&&previous?.startsWith('blob:'))URL.revokeObjectURL(previous);
+  this.avatar.set(value);
+ }
  private avatarKey(user:User){return `airport-shuttle-avatar:${this.role.toLowerCase()}:${user.id}`}
- constructor(){effect(()=>{const user=this.user();this.avatar.set(user?localStorage.getItem(this.avatarKey(user)):null)})}
- async request<T>(path:string,method='GET',body?:unknown):Promise<T>{
+ constructor(){effect(()=>{const user=this.user();this.setAvatar(user?localStorage.getItem(this.avatarKey(user)):null)})}
+ async request<T>(path:string,method='GET',body?:unknown,cancel?:AbortSignal):Promise<T>{
   const apiBase=String((globalThis as any).__AIRPORT_API_BASE__||'').replace(/\/$/,'');
-  const res=await fetch(apiBase+'/api'+path,{method,credentials:apiBase?'include':'same-origin',headers:{'Content-Type':'application/json','X-Shuttle-Request':'1','X-Shuttle-Role':this.role},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
-  if(!res.ok){let message='Request failed. Please try again.';try{message=(await res.json()).message||message}catch{}if(res.status===401&&this.user()){this.user.set(null);this.clearData()}throw new ApiError(message,res.status)}
-  const text=await res.text();return (text?JSON.parse(text):null) as T;
+  const timeout=AbortSignal.timeout(15000);
+  const signal=cancel&&AbortSignal.any?AbortSignal.any([cancel,timeout]):timeout;
+  const session=this.session;const res=await fetch(apiBase+'/api'+path,{method,credentials:apiBase?'include':'same-origin',headers:{...this.accountHeaders(),'Content-Type':'application/json','X-Shuttle-Request':'1','X-Shuttle-Role':this.role},body:body===undefined?undefined:JSON.stringify(body),signal});
+  this.checkSession(session);if(!res.ok){let message='Request failed. Please try again.';try{message=(await res.json()).message||message}catch{}this.checkSession(session);if(res.status===401&&this.user()){this.user.set(null);this.clearData();this.error.set(message)}throw new ApiError(message,res.status)}
+  const text=await res.text();this.checkSession(session);return (text?JSON.parse(text):null) as T;
  }
- async file(path:string):Promise<Blob>{const apiBase=String((globalThis as any).__AIRPORT_API_BASE__||'').replace(/\/$/,'');const res=await fetch(apiBase+'/api'+path,{credentials:apiBase?'include':'same-origin',headers:{'X-Shuttle-Request':'1','X-Shuttle-Role':this.role},signal:AbortSignal.timeout(15000)});if(!res.ok){let message='Could not load the profile photo.';try{message=(await res.json()).message||message}catch{}throw new ApiError(message,res.status)}return res.blob()}
- async upload(path:string,file:File):Promise<void>{const apiBase=String((globalThis as any).__AIRPORT_API_BASE__||'').replace(/\/$/,'');const data=new FormData();data.append('file',file);const res=await fetch(apiBase+'/api'+path,{method:'PUT',credentials:apiBase?'include':'same-origin',headers:{'X-Shuttle-Request':'1','X-Shuttle-Role':this.role},body:data,signal:AbortSignal.timeout(30000)});if(!res.ok){let message='Could not save the profile photo.';try{message=(await res.json()).message||message}catch{}throw new ApiError(message,res.status)}}
+ async file(path:string):Promise<Blob>{const apiBase=String((globalThis as any).__AIRPORT_API_BASE__||'').replace(/\/$/,'');const session=this.session;const res=await fetch(apiBase+'/api'+path,{credentials:apiBase?'include':'same-origin',headers:{...this.accountHeaders(),'X-Shuttle-Request':'1','X-Shuttle-Role':this.role},signal:AbortSignal.timeout(15000)});this.checkSession(session);if(!res.ok){let message='Could not load the profile photo.';try{message=(await res.json()).message||message}catch{}throw new ApiError(message,res.status)}const file=await res.blob();this.checkSession(session);return file}
+ async upload(path:string,file:File):Promise<void>{const apiBase=String((globalThis as any).__AIRPORT_API_BASE__||'').replace(/\/$/,'');const data=new FormData();data.append('file',file);const session=this.session;const res=await fetch(apiBase+'/api'+path,{method:'PUT',credentials:apiBase?'include':'same-origin',headers:{...this.accountHeaders(),'X-Shuttle-Request':'1','X-Shuttle-Role':this.role},body:data,signal:AbortSignal.timeout(30000)});this.checkSession(session);if(!res.ok){let message='Could not save the profile photo.';try{message=(await res.json()).message||message}catch{}throw new ApiError(message,res.status)}}
  async vehicleReference(year?:number|null,make?:string,model?:string){const params=new URLSearchParams();if(year)params.set('year',String(year));if(make)params.set('make',make);if(model)params.set('model',model);return this.request<VehicleReference>('/vehicle-reference'+(params.toString()?'?'+params.toString():''));}
- clearData(){this.trips.set([]);this.notices.set([]);this.drivers.set([]);this.loaded.set(false)}
- loadAvatar(user:User|null){this.avatar.set(user?localStorage.getItem(this.avatarKey(user)):null)}
- saveAvatar(dataUrl:string){const user=this.user();if(!user)return;localStorage.setItem(this.avatarKey(user),dataUrl);this.avatar.set(dataUrl)}
- async removeAvatar(){const user=this.user();if(!user)return;await this.request('/auth/profile/photo','DELETE');localStorage.removeItem(this.avatarKey(user));this.avatar.set(null)}
+ clearData(){
+  this.session++;
+  this.refreshQueued=false;
+  this.refreshing=false;
+  this.setAvatar(null);
+  this.locations.set([]);
+  this.vehicles.set([]);
+  this.error.set('');
+  this.success.set('');
+  this.online.set(true);
+  this.trips.set([]);this.notices.set([]);this.drivers.set([]);this.loaded.set(false)}
+ loadAvatar(user:User|null){this.setAvatar(user?localStorage.getItem(this.avatarKey(user)):null)}
+ saveAvatar(dataUrl:string){const user=this.user();if(!user)return;localStorage.setItem(this.avatarKey(user),dataUrl);this.setAvatar(dataUrl)}
+ async removeAvatar(){const user=this.user();if(!user)return;await this.request('/auth/profile/photo','DELETE');localStorage.removeItem(this.avatarKey(user));this.setAvatar(null)}
  async refresh(){
-  if(!this.user()||this.refreshing)return;this.refreshing=true;
-  try{const [trips,notices,drivers,vehicles]=await Promise.all([this.request<Trip[]>('/trips'),this.request<Notice[]>('/notifications'),this.role==='DISPATCHER'?this.request<User[]>('/drivers'):Promise.resolve(this.drivers()),this.role==='DISPATCHER'?this.request<Vehicle[]>('/vehicles'):Promise.resolve(this.vehicles())]);if(this.user()){this.trips.set(trips);this.notices.set(notices);this.drivers.set(drivers);this.vehicles.set(vehicles);this.online.set(true);this.loaded.set(true)}}
-  catch(e){this.online.set(false);if(e instanceof ApiError&&e.status===401)this.error.set('Your session expired. Please sign in again.')}
-  finally{this.refreshing=false}
+  const session=this.session;
+  if(!this.user())return;if(this.refreshing){this.refreshQueued=true;return}this.refreshing=true;
+  try{
+   const trips=await this.request<Trip[]>('/trips');
+   this.checkSession(session);
+   this.trips.set(trips);
+   this.online.set(true);
+   this.loaded.set(true);
+  }
+  catch(e){if(session!==this.session)return;this.online.set(false);if(e instanceof ApiError&&e.status===401)this.error.set('Your session expired. Please sign in again.')}
+  finally{
+   if(session===this.session){
+    this.refreshing=false;
+    if(this.refreshQueued){this.refreshQueued=false;void this.refresh()}
+   }
+  }
  }
- async load(){this.locations.set(await this.request<Location[]>('/locations'));if(this.role==='DISPATCHER')this.drivers.set(await this.request<User[]>('/drivers'));await this.refresh();await this.loadSharedAvatar()}
- private async loadSharedAvatar(){const user=this.user();if(!user)return;try{const blob=await this.file('/auth/profile/photo');this.avatar.set(URL.createObjectURL(blob))}catch(e){if(!(e instanceof ApiError)||e.status!==404)return;const local=localStorage.getItem(this.avatarKey(user));if(!local)return;try{const blob=await fetch(local).then(r=>r.blob());await this.upload('/auth/profile/photo',new File([blob],`profile-${user.id}.image`,{type:blob.type}));this.avatar.set(local)}catch{}}}
+ async load(){await this.refresh();await this.loadSharedAvatar()}
+ private async loadSharedAvatar(){const session=this.session;const user=this.user();if(!user)return;try{const blob=await this.file('/auth/profile/photo');this.checkSession(session);this.setAvatar(URL.createObjectURL(blob))}catch(e){if(session!==this.session||!(e instanceof ApiError)||e.status!==404)return;const local=localStorage.getItem(this.avatarKey(user));if(!local)return;try{const blob=await fetch(local).then(r=>r.blob());this.checkSession(session);await this.upload('/auth/profile/photo',new File([blob],`profile-${user.id}.image`,{type:blob.type}));this.setAvatar(local)}catch{}}}
  async act(work:()=>Promise<unknown>,message='Saved.'):Promise<boolean>{
   if(this.busy())return false;this.busy.set(true);this.error.set('');this.success.set('');
-  try{await work();await this.refresh();this.success.set(message);return true}catch(e){this.error.set(e instanceof Error?e.message:'Connection failed. Try again.');return false}finally{this.busy.set(false)}
+  const signedIn=!!this.user();
+  try{await work();if(signedIn&&this.user())await this.refresh();this.success.set(message);return true}catch(e){this.error.set(e instanceof Error?e.message:'Connection failed. Try again.');return false}finally{this.busy.set(false)}
  }
  async enablePush(){
   if(!('serviceWorker' in navigator)||!('PushManager' in window))throw new Error('Push notifications are not supported in this browser. Trip alerts remain available here.');

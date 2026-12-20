@@ -6,42 +6,36 @@ cd "$PROJECT_ROOT"
 
 API_BASE="${AIRPORT_API_BASE:-https://managetransportation.com}"
 
-command -v firebase >/dev/null 2>&1 || { echo "Firebase CLI is required." >&2; exit 1; }
-
-npm run build --prefix passenger-ui
-npm run build --prefix dispatcher-ui
-npm run build --prefix driver-ui
-mkdir -p dist/passenger dist/dispatcher dist/driver
-cp -R passenger-ui/dist/browser/. dist/passenger/
-cp -R dispatcher-ui/dist/browser/. dist/dispatcher/
-cp -R driver-ui/dist/browser/. dist/driver/
-cp public/index.html dist/index.html
-cp public/sw.js dist/sw.js
-
+[[ "$API_BASE" =~ ^https://[A-Za-z0-9.-]+$ ]] || { echo "Expected an HTTPS API origin" >&2; exit 1; }
+if [[ $# -gt 0 && ( "$1" != "--check" || $# -gt 1 ) ]]; then exit 2; fi
+if [[ "${1:-}" != "--check" ]]; then
+  command -v firebase >/dev/null 2>&1 || { echo "Firebase CLI is required." >&2; exit 1; }
+fi
+stage=$(mktemp -d /tmp/shuttle-hosting.XXXXXX)
+trap 'rm -rf "$stage"' EXIT
 for role in passenger dispatcher driver; do
-  case "$role" in
-    passenger) project=airport-shuttle-passenger-ui ;;
-    dispatcher) project=airport-shuttle-dispatcher-ui ;;
-    driver) project=airport-shuttle-driver-ui ;;
-  esac
-  perl -0pi -e 's#<base href="/'"$role"'/">#<base href="/">#' "dist/$role/index.html"
-  printf '%s\n' "globalThis.__AIRPORT_API_BASE__ = '$API_BASE';" > "dist/$role/config.js"
-  config_file="$(mktemp /tmp/airport-shuttle-firebase.XXXXXX.json)"
-  trap 'rm -f "$config_file"' EXIT
+  npm run build --prefix "$role-ui"
+  mkdir -p "$stage/$role"
+  cp -R "$role-ui/dist/browser/." "$stage/$role/"
+  perl -0pi -e 's#<base href="/'"$role"'/">#<base href="/">#' "$stage/$role/index.html"
+  printf '%s\n' "globalThis.__AIRPORT_API_BASE__ = '$API_BASE';" > "$stage/$role/config.js"
+  config_file="$stage/$role.json"
+  grep -q '<base href="/">' "$stage/$role/index.html"
+  grep -q 'config.js' "$stage/$role/index.html"
   cat > "$config_file" <<EOF
 {
   "hosting": {
-    "public": "$PROJECT_ROOT/dist/$role",
+    "public": "$stage/$role",
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
     "cleanUrls": true,
     "rewrites": [{"source": "**", "destination": "/index.html"}]
   }
 }
 EOF
-  echo "Deploying $role UI to Firebase project $project..."
-  firebase deploy --config "$config_file" --project "$project" --only hosting
-  rm -f "$config_file"
-  trap - EXIT
+  node -e 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))' "$config_file"
 done
-
+if [[ "${1:-}" == "--check" ]]; then echo "All three hosting bundles validated locally."; exit 0; fi
+for role in passenger dispatcher driver; do
+  firebase deploy --config "$stage/$role.json" --project "airport-shuttle-$role-ui" --only hosting
+done
 echo "All three Airport Shuttle Firebase UIs deployed."

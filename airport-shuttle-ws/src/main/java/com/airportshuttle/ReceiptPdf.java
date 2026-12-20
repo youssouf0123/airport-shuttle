@@ -3,6 +3,9 @@ package com.airportshuttle;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
+import java.util.Locale;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -12,11 +15,11 @@ public final class ReceiptPdf {
 	private ReceiptPdf() {}
 
 	public static byte[] create(TripService.Trip trip, boolean french, long paid, long refunded) {
-		String currency = String.format(french ? "% ,d" : "%,d", trip.fareXof()).replace(" ", "").trim() + " Francs CFA (XOF)";
+		String currency = formatCfa(trip.fareXof());
 		String usd = String.format(java.util.Locale.ROOT, "USD %.2f", trip.fareCents() / 100d);
 		String distance = trip.distanceKm() == null ? (french ? "Non enregistree" : "Not recorded")
 				: String.format(java.util.Locale.ROOT, "%.2f km", trip.distanceKm());
-		String rate = String.format(java.util.Locale.ROOT, "1 USD = %.4f XOF", trip.usdToXof());
+		String rate = "1 USD = " + formatCfa(trip.usdToXof());
 		String pickupTime = DateTimeFormatter.ofPattern("MMM d, yyyy 'at' HH:mm 'UTC'", java.util.Locale.US)
 				.withZone(ZoneId.of("UTC")).format(trip.pickupAt());
 		List<String> lines = new ArrayList<>();
@@ -41,11 +44,16 @@ public final class ReceiptPdf {
 		lines.add((french ? "Total estime: " : "Estimated total: ") + currency);
 		lines.add("");
 		if(paid>0){
-			lines.add((french?"Paiements confirmes: ":"Confirmed payments: ")+paid+" XOF");
-			lines.add((french?"Remboursements confirmes: ":"Confirmed refunds: ")+refunded+" XOF");
+			lines.add((french?"Paiements confirmes: ":"Confirmed payments: ")+formatCfa(paid));
+			lines.add((french?"Remboursements confirmes: ":"Confirmed refunds: ")+formatCfa(refunded));
 		}else lines.add(french?"Aucun paiement confirme pour ce trajet.":"No confirmed payment recorded for this trip.");
 		lines.add("Rates by ExchangeRate-API.com");
 		return render(lines, french ? "RECU DE TRAJET" : "TRIP RECEIPT");
+	}
+
+	private static String formatCfa(double amount) {
+		var symbols = DecimalFormatSymbols.getInstance(Locale.GERMANY);
+		return new DecimalFormat("#,##0.##", symbols).format(amount) + " CFA";
 	}
 
 	private static byte[] render(List<String> lines, String title) {

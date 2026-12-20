@@ -1,4 +1,5 @@
-import { Component } from '@angular/core';
+import { LocationSharing } from "./location-sharing";
+import { Component, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { IonIcon } from '@ionic/angular/standalone';
 import { addIcons } from 'ionicons';
@@ -45,16 +46,34 @@ const supportStyles = `
 @Component({
   standalone: true,
   imports: [CommonModule, IonIcon, TranslatePipe],
-  styles: [supportStyles],
+  styles: [supportStyles,`
+    .toggle-line{display:flex;align-items:center;justify-content:space-between;gap:16px}
+    .toggle-line h2{margin:0;font-size:18px}
+    .toggle-line button{flex:0 0 52px;background:#687879;border-radius:24px;padding:4px;height:30px}
+    .toggle-line button:before{content:"";display:block;width:22px;height:22px;background:white;border-radius:50%}
+    .toggle-line button[aria-checked=true]{background:#08725d}
+    .toggle-line button[aria-checked=true]:before{transform:translateX(22px)}
+    .toggle-line button:disabled{opacity:.65}
+    .toggle-line button:focus-visible{outline:3px solid var(--accent,#08725d);outline-offset:4px}
+  `],
   template: `
     <section class="support-page">
-      <header class="support-heading"><span class="support-heading-icon"><ion-icon name="settings-outline" /></span><div><h1>{{'settings'|tr}}</h1><p>{{'settingsIntro'|tr}}</p></div></header>
-      <article class="support-card settings-placeholder">
-        <div class="support-card-title"><ion-icon name="settings-outline"/><div><h2>{{'settingsComingSoon'|tr}}</h2><p>{{'settingsIntro'|tr}}</p></div></div>
+      <header class="support-heading"><span class="support-heading-icon"><ion-icon name="settings-outline" /></span><div><h1>{{'settings'|tr}}</h1></div></header>
+      <article class="support-card">
+        <div class="toggle-line">
+         <h2 id="location-label">{{gps.fr?'Partage de position':'Location Sharing'}}</h2>
+         <button type="button" id="location-toggle" role="switch" aria-labelledby="location-label" aria-describedby="location-info"
+          [attr.aria-checked]="gps.enabled()" [disabled]="gps.busy()||!gps.status()||(gps.enabled()&&(gps.status()==='ONLINE'||gps.activeRide()))"
+          (click)="gps.save(!gps.enabled())"></button>
+        </div>
+        <p id="location-info">{{gps.fr?'La répartition voit votre position en ligne. Vos passagers la voient dès l’acceptation et jusqu’à la fin de la course. Aucun suivi en pause ou hors ligne.':'Dispatch sees your location while you’re online. Passengers see it from acceptance until the ride ends or is released. Tracking stops on break or offline.'}}</p>
+        <p *ngIf="gps.activeRide()">{{gps.fr?'Terminez ou libérez la course avant de désactiver le partage.':'Finish or release your ride before disabling sharing.'}}</p>
+        <p *ngIf="!gps.activeRide()&&gps.status()==='ONLINE'">{{gps.fr?'Passez hors ligne pour désactiver le partage.':'Go offline to turn off sharing.'}}</p>
+        <p *ngIf="gps.enabled()&&gps.status()!=='ONLINE'">{{gps.fr?'Sélectionnez En ligne et autorisez la localisation.':'Select Online above and allow location access.'}}</p>
       </article>
     </section>`
 })
-export class SettingsPage {}
+export class SettingsPage {gps=inject(LocationSharing)}
 
 @Component({
   standalone: true,

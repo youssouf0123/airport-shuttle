@@ -79,3 +79,7 @@ body ion-app{height:auto;max-height:none;contain:none!important}
 .detour-preview caption { text-align:start; font-weight:700; }
 .detour-preview th,.detour-preview td { text-align:start; padding:.6rem; border-bottom:1px solid var(--line); }
 .payout-entry select[name="method"]{min-height:46px;padding:11px 42px 11px 14px;border:1px solid var(--line);border-radius:8px;background-color:var(--surface,#fff);color:var(--ink);font-size:15px;font-weight:600;line-height:1.4;cursor:pointer}.dark-mode .payout-entry select[name="method"]{background-color:#182523;color:var(--ink);border-color:var(--line)}.payout-entry select[name="method"]:focus{outline:3px solid color-mix(in srgb,var(--accent) 28%,transparent);border-color:var(--accent)}
+
+.care-badge{margin-left:auto;line-height:1.4;padding:2px 9px;border-radius:16px;background:#ffedc4;color:#724006}
+.care-alert{border:1px solid var(--line);border-left:4px solid #cf8b29;background:var(--surface);color:var(--ink);padding:14px 16px;margin:0 0 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;border-radius:12px;text-decoration:none}
+.care-alert strong{margin-right:auto}

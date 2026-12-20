@@ -97,7 +97,8 @@ export class I18n {
  constructor(){document.documentElement.lang=this.language()}
  setLanguage(language:Language){this.language.set(language);localStorage.setItem('airport-shuttle-language',language);document.documentElement.lang=language;document.title=language==='fr'?'Airport Shuttle | Français':'Airport Shuttle'}
  text(key:string,params:Record<string,string|number>={}){let value=translations[this.language()][key]||translations.en[key]||key;for(const [name,replacement] of Object.entries(params))value=value.replace('{'+name+'}',String(replacement));return value}
- money(cents:number,xofAmount?:number){if(this.language()==='fr'&&xofAmount!==undefined)return `${new Intl.NumberFormat('fr-FR',{maximumFractionDigits:0}).format(xofAmount)} Francs CFA`;return new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(cents/100)}
+ formatCfa(amount:number){return `${new Intl.NumberFormat('de-DE',{minimumFractionDigits:0,maximumFractionDigits:2}).format(amount)} CFA`}
+ money(cents:number,xofAmount?:number){if(xofAmount!==undefined)return this.formatCfa(xofAmount);return new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(cents/100)}
  status(code:string){const keys:Record<string,string>={REQUESTED:'awaitingDispatch',ASSIGNED:'awaitingDriver',ACCEPTED:'driverConfirmed',EN_ROUTE:'onTheWay',ARRIVING:'arriving',BOARDING:'boarding',IN_TRANSIT:'onBoard',COMPLETED:'completedStatus',CANCELLED:'cancelledStatus'};return this.text(keys[code]||code)}
 }
 @Pipe({name:'tr',standalone:true,pure:false}) export class TranslatePipe implements PipeTransform {constructor(private i18n:I18n){}transform(key:string,params:Record<string,string|number>={}){return this.i18n.text(key,params)}}

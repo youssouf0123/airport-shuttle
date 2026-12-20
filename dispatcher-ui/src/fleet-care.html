@@ -1,0 +1,67 @@
+<div class="page-heading">
+ <div><div class="eyebrow">{{fr?'Exploitation':'Operations'}}</div><h1>{{fr?'Suivi du parc':'Fleet care'}}</h1></div>
+ <button class="accent" *ngIf="!editing" (click)="open()" [disabled]="busy||loading">+ {{fr?'Enregistrer un entretien':'Record service'}}</button>
+</div>
+<p role="alert" *ngIf="error">{{error}}</p><p role="status" *ngIf="message">{{message}}</p>
+<div class="summary" *ngIf="api.care() as counts">
+ <button (click)="tab(false,true)">{{fr?'Entretien à prévoir':'Service due'}}<b>{{counts.service}}</b></button>
+ <button (click)="tab(true,true)">{{fr?'Échéances':'Expiry alerts'}}<b>{{counts.documents}}</b></button>
+ <button (click)="tab(true)">{{fr?'Sans date':'Dates missing'}}<b>{{counts.missing}}</b></button>
+</div>
+<p>{{fr?'Alertes à 30 jours ou 500 km, y compris les échéances dépassées.':'Alerts include overdue items and deadlines within 30 days or 500 km.'}}</p>
+<form *ngIf="editing" ngNativeValidate (ngSubmit)="save()">
+ <h2>{{fr?'Nouvel entretien':'Record service'}}</h2>
+ <ng-container *ngIf="!selected">
+  <div class="filters"><label>{{fr?'Véhicule ou plaque':'Vehicle or plate'}}<input name="vehicleSearch" [(ngModel)]="vehicleSearch" (keydown.enter)="$event.preventDefault();pick(0)"></label>
+   <button type="button" (click)="pick(0)" [disabled]="busy">{{fr?'Rechercher':'Search'}}</button></div>
+  <button type="button" class="pick" *ngFor="let v of vehicles" (click)="choose(v)">{{v.year}} {{v.make}} {{v.model}} · {{v.licensePlate||v.color}}</button>
+  <p *ngIf="!busy&&!vehicles.length">{{fr?'Aucun véhicule':'No matching vehicles'}}</p>
+  <div class="actions" *ngIf="vehicleCount>5">
+   <button type="button" [disabled]="!pickerPage||busy" (click)="pick(pickerPage-1)">{{fr?'Précédent':'Previous'}}</button>
+   <button type="button" [disabled]="(pickerPage+1)*5>=vehicleCount||busy" (click)="pick(pickerPage+1)">{{fr?'Suivant':'Next'}}</button>
+  </div>
+ </ng-container>
+ <ng-container *ngIf="selected as v">
+  <p>{{v.year}} {{v.make}} {{v.model}} · {{v.licensePlate||v.color}} <button type="button" (click)="selected=undefined">{{fr?'Changer':'Change vehicle'}}</button></p>
+  <fieldset [disabled]="busy">
+   <label>{{fr?'Type':'Service type'}}<select name="kind" [(ngModel)]="draft.kind"><option *ngFor="let type of types" [value]="type">{{label(type)}}</option></select></label>
+   <label>Date<input name="date" type="date" required [max]="today" [(ngModel)]="draft.date"></label>
+   <label>{{fr?'Compteur (km)':'Odometer (km)'}}<input name="km" required type="number" min="0" max="2000000" [(ngModel)]="draft.km"></label>
+   <label>{{fr?'Coût (CFA)':'Cost (CFA)'}}<input name="cost" required type="number" min="0" step="1" max="999999999999" [(ngModel)]="draft.cost"></label>
+   <label>{{fr?'Prochaine date':'Next service date'}}<input type="date" name="nextDate" [(ngModel)]="draft.nextDate"></label>
+   <label>{{fr?'Prochain entretien (km)':'Next odometer (km)'}}<input name="nextKm" type="number" [min]="(draft.km??0)+1" max="2000000" [(ngModel)]="draft.nextKm"></label>
+   <label class="full">{{fr?'Description':'Work performed'}}<input name="notes" required maxlength="260" [(ngModel)]="draft.notes"></label>
+  </fieldset>
+  <p>{{fr?'Le coût est ajouté aux dépenses. Saisissez 0 si la dépense est déjà enregistrée.':'The cost posts to Company finances. Enter 0 if you already recorded this expense.'}}</p>
+ </ng-container>
+ <div class="actions"><button type="submit" class="accent" *ngIf="selected" [disabled]="busy||loading">{{fr?'Enregistrer':'Save service'}}</button>
+ <button type="button" (click)="editing=false" [disabled]="busy">{{fr?'Annuler':'Cancel'}}</button></div>
+</form>
+<section>
+ <div class="tabs"><button [class.accent]="!documents" (click)="tab(false)">{{fr?'Historique des entretiens':'Service history'}}</button>
+ <button [class.accent]="documents" (click)="tab(true)">{{fr?'Documents et permis':'Documents & licenses'}}</button></div>
+ <div class="filters">
+  <label>{{fr?'Recherche':'Search'}}<input type="search" maxlength="160" [(ngModel)]="search" (keydown.enter)="term=search;load(0)"></label>
+  <label class="tick"><input type="checkbox" [(ngModel)]="due" [disabled]="loading" (change)="load(0)">{{fr?'Alertes seulement':'Alerts only'}}</label>
+  <button class="accent" (click)="term=search;load(0)" [disabled]="loading">{{fr?'Rechercher':'Search'}}</button>
+  <button (click)="tab(documents)">{{fr?'Effacer':'Clear'}}</button>
+ </div>
+ <p *ngIf="!items.length&&!loading">{{fr?'Aucun résultat':'No matching records'}}</p>
+ <article class="record" *ngFor="let i of items">
+  <div><strong>{{i.label}}</strong>
+   <p>{{documents?(i.kind==='LICENSE'?(fr?'Permis de conduire':'Driver license'):i.title):label(i.kind)+' · '+i.performed+' · '+i.km+' km'}}</p>
+   <p *ngIf="!documents">{{i.title}} · {{i18n.formatCfa(i.cost)}}</p>
+   <span *ngIf="state(i) as badge" class="tag" [ngClass]="badge">{{badge==='late'?(documents?(fr?'Expiré':'Expired'):(fr?'À effectuer':'Service due')):(fr?'Échéance proche':'Due soon')}}</span>
+   <span class="tag warn" *ngIf="documents&&!i.original">{{fr?'Date à renseigner':'Date missing'}}</span>
+  </div>
+  <div *ngIf="documents" class="filters">
+   <label>{{fr?'Date d’expiration':'Expiration date'}}<input type="date" [(ngModel)]="i.expires" [disabled]="busy||loading"></label>
+   <button (click)="expiry(i)" [disabled]="busy||loading||(i.expires||null)===i.original">{{fr?'Enregistrer':'Save'}}</button>
+  </div>
+  <div *ngIf="!documents&&i.latest&&(i.nextDate||i.nextKm)">
+   <small>{{fr?'Prochain entretien':'Next service'}}</small>
+   <p *ngIf="i.nextDate">{{i.nextDate}}</p><p *ngIf="i.nextKm">{{i.nextKm}} km</p>
+  </div>
+ </article>
+ <directory-pages [total]="total" [size]="size" [page]="page" [loading]="loading" (go)="load($event)" (resize)="size=$event;load(0)"/>
+</section>

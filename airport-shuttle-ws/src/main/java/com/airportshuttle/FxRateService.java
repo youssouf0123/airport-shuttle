@@ -44,12 +44,15 @@ public class FxRateService {
 		}
 	}
 
-	@Scheduled(initialDelay = 0, fixedDelay = 86_400_000)
+	// Keep the last valid rate. Retry outages on a shorter interval without repeated daily fetches.
+	@Scheduled(initialDelay = 0, fixedDelay = 900_000)
 	public void refreshDaily() {
+		Instant fetched = current.get().fetchedAt();
+		if (fetched != null && fetched.isAfter(Instant.now().minusSeconds(86400))) return;
 		try {
 			Map<?, ?> payload = client.get().retrieve().body(Map.class);
 			if (payload == null || !"success".equals(payload.get("result")) || !(payload.get("rates") instanceof Map<?, ?> rates)
-					|| !(rates.get("XOF") instanceof Number rate) || rate.doubleValue() <= 0)
+					|| !(rates.get("XOF") instanceof Number rate) || !Double.isFinite(rate.doubleValue()) || rate.doubleValue() <= 0)
 				throw new IllegalStateException("Exchange rate response did not contain USD/XOF.");
 			Instant sourceAt = payload.get("time_last_update_unix") instanceof Number timestamp
 					? Instant.ofEpochSecond(timestamp.longValue()) : null;

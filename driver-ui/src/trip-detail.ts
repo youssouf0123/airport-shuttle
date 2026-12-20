@@ -21,5 +21,5 @@ import { TranslatePipe, StatusPipe } from './i18n';
  ngOnInit(){this.waitTimer=setInterval(()=>this.now.set(Date.now()),1000)}
  ngOnChanges(_changes:SimpleChanges){const t=this.trip;const key=this.accepted(t)?`${t.id}:${t.passengerId}`:'';if(key===this.loadedPhotoKey)return;this.clearPhoto();this.loadedPhotoKey=key;if(key)this.api.file(`/trips/${t.id}/passenger-photo`).then(blob=>{if(this.loadedPhotoKey===key)this.passengerPhotoUrl=URL.createObjectURL(blob)}).catch(()=>{})}
  private clearPhoto(){if(this.passengerPhotoUrl?.startsWith('blob:'))URL.revokeObjectURL(this.passengerPhotoUrl);this.passengerPhotoUrl=null}
- ngOnDestroy(){this.clearPhoto();if(this.waitTimer)clearInterval(this.waitTimer)}
+ ngOnDestroy(){this.loadedPhotoKey='';this.clearPhoto();if(this.waitTimer)clearInterval(this.waitTimer)}
 }

@@ -30,7 +30,7 @@ import java.util.*;
 @RequestMapping("/api/auth")
 public class Auth {
 	public record User(long id, String name, String email, String phone, String role, String vehicle, int seats,
-			int luggageCapacity) implements java.io.Serializable {
+			int luggageCapacity, String dispatchAccess) implements java.io.Serializable {
 		private static final long serialVersionUID = 1L;
 	}
 
@@ -51,6 +51,7 @@ public class Auth {
 	public record RegistrationResult(User user,boolean verificationRequired) {}
 
 	private final JdbcTemplate db;
+	private final TripUpdates updates;
 	private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
 	private final ObjectProvider<JavaMailSender> mailSender;
 	private final SecureRandom secureRandom = new SecureRandom();
@@ -61,7 +62,8 @@ public class Auth {
 	@Value("${app.public-url.driver:${app.public-url:http://localhost:4202}}") private String driverPublicUrl;
 	@Value("${app.mail.from:no-reply@airport-shuttle.local}") private String fromAddress;
 
-	public Auth(JdbcTemplate db,ObjectProvider<JavaMailSender> mailSender) {
+	public Auth(JdbcTemplate db,ObjectProvider<JavaMailSender> mailSender,TripUpdates updates) {
+		this.updates=updates;
 		this.db = db;
 		this.mailSender=mailSender;
 	}
@@ -87,9 +89,9 @@ public class Auth {
 	}
 
 	User find(long id) {
-		return db.queryForObject("SELECT * FROM users WHERE id=?",
+		return db.queryForObject("SELECT u.id,u.name,u.email,u.phone,u.role,v.display_label AS vehicle,u.seats,u.luggage_capacity,u.dispatch_access FROM users u LEFT JOIN vehicles v ON u.vehicle_id=v.id AND v.active=true WHERE u.id=?",
 				(r, n) -> new User(r.getLong("id"), r.getString("name"), r.getString("email"), r.getString("phone"),
-						r.getString("role"), r.getString("vehicle"), r.getInt("seats"), r.getInt("luggage_capacity")),
+						r.getString("role"), r.getString("vehicle"), r.getInt("seats"), r.getInt("luggage_capacity"),r.getString("dispatch_access")),
 				id);
 	}
 
@@ -192,7 +194,8 @@ public class Auth {
 
 	@GetMapping("/me")
 	public User me(HttpServletRequest request) {
-		return user(request);
+		User current=user(request);
+		return current.role().equals("DISPATCHER") ? find(current.id()) : current;
 	}
 
 	@PutMapping("/profile")
@@ -224,6 +227,10 @@ public class Auth {
 		var session = request.getSession(false);
 		if (session != null) {
 			User u = user(request);
+            if ("DRIVER".equals(u.role())) {
+                db.update("UPDATE users SET duty='OFFLINE',"+DriverPresence.CLEAR+" WHERE id=?",u.id());
+                updates.dutyChanged();
+            }
 			session.removeAttribute("user:" + u.role());
 			if (session.getAttribute("user") instanceof User last && last.role().equals(u.role()))
 				session.removeAttribute("user");
@@ -258,6 +265,9 @@ public class Auth {
 		@Override
 		public void addInterceptors(InterceptorRegistry registry) {
 			registry.addInterceptor(new HandlerInterceptor() {
+                @Override public void afterCompletion(HttpServletRequest request,HttpServletResponse response,Object handler,Exception ex) {
+                    DispatchControl.audit(request,response,db);
+                }
 				@Override
 				public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
 					response.setHeader("X-Content-Type-Options", "nosniff");
@@ -278,6 +288,10 @@ public class Auth {
 								"/api/auth/password-reset/request", "/api/auth/password-reset/complete", "/api/health")
 								.contains(request.getRequestURI())) {
 							User current = user(request);
+                            DispatchControl.check(request,db,current);
+                            String expected = request.getHeader("X-Shuttle-Account");
+							if (expected != null && !expected.equals(Long.toString(current.id())))
+								throw error(401, "Account changed. Please sign in again.");
 							if ("DRIVER".equals(current.role()) && db.queryForObject(
 									"SELECT COUNT(*) FROM users WHERE id=? AND role='DRIVER' AND active=true",
 									Integer.class, current.id()) == 0) {
@@ -312,8 +326,8 @@ public class Auth {
 						{ "Taylor Brooks", "driver2@shuttle.local", "DRIVER", "SH-102 | Ford Transit" } };
 				for (var u : users)
 					if (db.queryForObject("SELECT COUNT(*) FROM users WHERE email=? AND role=?", Integer.class, u[1], u[2]) == 0)
-						db.update("INSERT INTO users(name,email,password_hash,role,vehicle) VALUES(?,?,?,?,?)", u[0],
-								u[1], encoder.encode(password), u[2], u[3]);
+						db.update("INSERT INTO users(name,email,password_hash,role,vehicle,dispatch_access) VALUES(?,?,?,?,?,?)", u[0],
+								u[1], encoder.encode(password), u[2], u[3], u[2].equals("DISPATCHER")?"ADMINISTRATOR":"DISPATCHER");
 				seedDemoVehicle(db, "driver@shuttle.local", 2022, "Mercedes-Benz", "Sprinter", "White", "SH-101");
 				seedDemoVehicle(db, "driver2@shuttle.local", 2021, "Ford", "Transit", "Silver", "SH-102");
 			};
@@ -330,8 +344,8 @@ public class Auth {
 						year, make, model, color, "4 doors", plate);
 				vehicleId = db.queryForObject("SELECT id FROM vehicles WHERE license_plate=? AND active=true", Long.class, plate);
 			}
-			db.update("UPDATE users SET vehicle_id=?,vehicle=CONCAT(?, ' ', ?, ' · ', ?) WHERE id=?",
-					vehicleId, year, make, model + " " + color, driverId);
+			db.update("UPDATE users u JOIN vehicles v ON v.id=? SET u.vehicle_id=v.id,u.vehicle=v.display_label WHERE u.id=?",
+					vehicleId, driverId);
 		}
 	}
 }

@@ -22,5 +22,5 @@ import { TranslatePipe, MoneyPipe, StatusPipe } from './i18n';
  ngOnInit(){this.waitTimer=setInterval(()=>this.now.set(Date.now()),1000)}
  ngOnChanges(_changes:SimpleChanges){const t=this.trip;const key=this.allowCall&&this.accepted(t)?`${t.id}:${t.driverId}`:'';if(key===this.loadedPhotoKey)return;this.clearPhoto();this.loadedPhotoKey=key;if(key)this.api.file(`/trips/${t.id}/driver-photo`).then(blob=>{if(this.loadedPhotoKey===key)this.driverPhotoUrl=URL.createObjectURL(blob)}).catch(()=>{})}
  private clearPhoto(){if(this.driverPhotoUrl?.startsWith('blob:'))URL.revokeObjectURL(this.driverPhotoUrl);this.driverPhotoUrl=null}
- ngOnDestroy(){this.clearPhoto();if(this.waitTimer)clearInterval(this.waitTimer)}
+ ngOnDestroy(){this.loadedPhotoKey='';this.clearPhoto();if(this.waitTimer)clearInterval(this.waitTimer)}
 }

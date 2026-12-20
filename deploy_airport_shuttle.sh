@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+umask 077
 
 # Production deployment: build on the MacBook Pro, run the full stack on the iMac.
 # The iMac hosts Spring Boot, MySQL, and NGINX. Existing transportation sites are
@@ -36,8 +37,8 @@ fi
 DB_NAME="${DB_NAME:-airport_shuttle}"
 DB_USER="${DB_USER:-airport_shuttle}"
 DB_PASSWORD="${DB_PASSWORD:-}"
-SEED_DEMO="${SEED_DEMO:-false}"
-DEMO_PASSWORD="${DEMO_PASSWORD:-}"
+SEED_DEMO=false
+DEMO_PASSWORD=""
 FIREBASE_ORIGINS="${FIREBASE_ORIGINS:-https://airport-shuttle-passenger-ui.web.app,https://airport-shuttle-passenger-ui.firebaseapp.com,https://airport-shuttle-dispatcher-ui.web.app,https://airport-shuttle-dispatcher-ui.firebaseapp.com,https://airport-shuttle-driver-ui.web.app,https://airport-shuttle-driver-ui.firebaseapp.com,https://passenger.managetransportation.com,https://dispatcher.managetransportation.com,https://driver.managetransportation.com}"
 EMAIL_ENABLED="${EMAIL_ENABLED:-false}"
 SMTP_HOST="${SMTP_HOST:-smtp.gmail.com}"
@@ -47,11 +48,14 @@ SMTP_PASSWORD="${SMTP_PASSWORD:-}"
 SMTP_AUTH="${SMTP_AUTH:-true}"
 SMTP_STARTTLS="${SMTP_STARTTLS:-true}"
 SMTP_FROM="${SMTP_FROM:-dyoussouf12@gmail.com}"
-APP_PUBLIC_URL="${APP_PUBLIC_URL:-https://airport-shuttle-passenger-ui.web.app}"
-PASSENGER_PUBLIC_URL="${PASSENGER_PUBLIC_URL:-https://airport-shuttle-passenger-ui.web.app}"
-DISPATCHER_PUBLIC_URL="${DISPATCHER_PUBLIC_URL:-https://airport-shuttle-dispatcher-ui.web.app}"
-DRIVER_PUBLIC_URL="${DRIVER_PUBLIC_URL:-https://airport-shuttle-driver-ui.web.app}"
+APP_PUBLIC_URL="${PRODUCTION_APP_PUBLIC_URL:-https://airport-shuttle-passenger-ui.web.app}"
+PASSENGER_PUBLIC_URL="${PRODUCTION_PASSENGER_PUBLIC_URL:-https://airport-shuttle-passenger-ui.web.app}"
+DISPATCHER_PUBLIC_URL="${PRODUCTION_DISPATCHER_PUBLIC_URL:-https://airport-shuttle-dispatcher-ui.web.app}"
+DRIVER_PUBLIC_URL="${PRODUCTION_DRIVER_PUBLIC_URL:-https://airport-shuttle-driver-ui.web.app}"
 
+for url in "$APP_PUBLIC_URL" "$PASSENGER_PUBLIC_URL" "$DRIVER_PUBLIC_URL" "$DISPATCHER_PUBLIC_URL"; do
+  [[ "$url" =~ ^https://[A-Za-z0-9.-]+(/[^[:space:]]*)?$ ]] || { echo "Invalid production app URL" >&2; exit 1; }
+done
 if [ -z "$IMAC_PASSWORD" ] && [ -f "$IMAC_LOGIN_FILE" ]; then
   IMAC_PASSWORD="$(awk -F'is:' '/The password is:/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}' "$IMAC_LOGIN_FILE")"
 fi
@@ -136,7 +140,7 @@ cleanup() { rm -rf "$STAGING"; }
 trap cleanup EXIT
 
 for role in passenger dispatcher driver; do
-  tar -C "dist/$role" -czf "$STAGING/$role.tgz" .
+  tar -C "$role-ui/dist/browser" -czf "$STAGING/$role.tgz" .
 done
 
 BACKEND_JAR="airport-shuttle-ws/target/airport-shuttle-ws-1.0.0.jar"
@@ -147,7 +151,7 @@ fi
 
 cat > "$STAGING/backend.env" <<EOF
 DB_NAME=$(shell_quote "$DB_NAME")
-DB_URL=$(shell_quote "jdbc:mysql://127.0.0.1:3306/$DB_NAME?serverTimezone=America/New_York&useSSL=false&allowPublicKeyRetrieval=true")
+DB_URL=$(shell_quote "jdbc:mysql://127.0.0.1:3306/$DB_NAME?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&useSSL=false&allowPublicKeyRetrieval=true")
 DB_USER=$(shell_quote "$DB_USER")
 DB_PASSWORD=$(shell_quote "$DB_PASSWORD")
 PORT=$(shell_quote "$BACKEND_PORT")
@@ -181,11 +185,17 @@ set -a
 . "\$APP_DIR/backend.env"
 set +a
 if [ -f "\$PID_FILE" ] && kill -0 "\$(cat "\$PID_FILE")" 2>/dev/null; then
-  kill "\$(cat "\$PID_FILE")" || true
-  sleep 2
+  old_pid="\$(cat "\$PID_FILE")"
+  case "\$(ps -p "\$old_pid" -o command=)" in
+    *"\$APP_DIR/airport-shuttle-ws.jar"*) kill -TERM "\$old_pid" ;;
+    *) echo "Unexpected backend PID. Aborting." >&2; exit 1 ;;
+  esac
+  for i in {1..40}; do kill -0 "\$old_pid" 2>/dev/null || break; sleep 1; done
+  if kill -0 "\$old_pid" 2>/dev/null; then echo "Backend still shutting down." >&2; exit 1; fi
 fi
 cd "\$APP_DIR"
-nohup "\$JAVA_BIN" -Xms64m -Xmx384m -jar "\$APP_DIR/airport-shuttle-ws.jar" > "\$APP_DIR/backend.log" 2>&1 < /dev/null &
+export SHUTTLE_LOG="\$APP_DIR/application.log"
+nohup /bin/bash "\$APP_DIR/supervise-backend.sh" "\$JAVA_BIN" "\$APP_DIR/airport-shuttle-ws.jar" > "\$APP_DIR/backend.log" 2>&1 < /dev/null &
 echo "\$!" > "\$PID_FILE"
 for attempt in {1..30}; do
   if curl -fsS "http://127.0.0.1:\${PORT}/api/health" >/dev/null; then
@@ -194,6 +204,7 @@ for attempt in {1..30}; do
   fi
   sleep 2
 done
+kill -TERM "\$(cat "\$PID_FILE")" 2>/dev/null || true
 tail -n 60 "\$APP_DIR/backend.log" >&2
 exit 1
 EOF
@@ -218,11 +229,13 @@ if [ -z "\$db_user" ] || [ -z "\$db_password" ]; then
   echo "The existing TMS backend did not expose MySQL credentials." >&2
   exit 1
 fi
-printf 'DB_URL=%q\\n' "jdbc:mysql://127.0.0.1:3306/\$TMS_DATABASE_NAME?serverTimezone=America/New_York&useSSL=false&allowPublicKeyRetrieval=true" > "\$APP_DIR/backend.env"
+printf 'DB_URL=%q\\n' "jdbc:mysql://127.0.0.1:3306/\$TMS_DATABASE_NAME?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&useSSL=false&allowPublicKeyRetrieval=true" > "\$APP_DIR/backend.env"
 printf 'DB_USER=%q\\n' "\$db_user" >> "\$APP_DIR/backend.env"
 printf 'DB_PASSWORD=%q\\n' "\$db_password" >> "\$APP_DIR/backend.env"
 printf 'PORT=%q\\n' '$BACKEND_PORT' >> "\$APP_DIR/backend.env"
 printf 'BIND_ADDRESS=%q\\n' '127.0.0.1' >> "\$APP_DIR/backend.env"
+printf 'COOKIE_SECURE=true\nCOOKIE_SAME_SITE=none\n' >> "\$APP_DIR/backend.env"
+printf 'APP_CORS_ALLOWED_ORIGINS=%q\n' $(shell_quote "$FIREBASE_ORIGINS") >> "\$APP_DIR/backend.env"
 printf 'SEED_DEMO=%q\\n' '$SEED_DEMO' >> "\$APP_DIR/backend.env"
 printf 'DEMO_PASSWORD=%q\\n' '$DEMO_PASSWORD' >> "\$APP_DIR/backend.env"
 printf 'EMAIL_ENABLED=%q\\n' $(shell_quote "$EMAIL_ENABLED") >> "\$APP_DIR/backend.env"
@@ -253,6 +266,11 @@ cat > "$STAGING/airport-shuttle.conf" <<EOF
 server {
     listen 80;
     listen [::]:80;
+    server_name $SERVER_NAME www.$SERVER_NAME;
+    return 308 https://$SERVER_NAME\$request_uri;
+}
+
+server {
     listen 443 ssl;
     listen [::]:443 ssl;
     server_name $SERVER_NAME www.$SERVER_NAME;
@@ -263,6 +281,18 @@ server {
     ssl_session_timeout 10m;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_prefer_server_ciphers on;
+
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_comp_level 5;
+    gzip_types text/css application/javascript text/javascript application/json image/svg+xml;
+    # Cache only Angular content-hashed files. Revalidate HTML and runtime configuration.
+    location ~ "^/(passenger|dispatcher|driver)/[A-Za-z0-9_-]+-[A-Z0-9]{8}\\.(js|css)\$" {
+        root $NGINX_ROOT;
+        try_files \$uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
 
     location = / {
         return 302 /passenger/;
@@ -278,21 +308,25 @@ server {
     }
 
     location /passenger/ {
-        alias $NGINX_ROOT/passenger/;
+        root $NGINX_ROOT;
+        add_header Cache-Control "no-cache";
         try_files \$uri \$uri/ /passenger/index.html;
     }
 
     location /dispatcher/ {
-        alias $NGINX_ROOT/dispatcher/;
+        root $NGINX_ROOT;
+        add_header Cache-Control "no-cache";
         try_files \$uri \$uri/ /dispatcher/index.html;
     }
 
     location /driver/ {
-        alias $NGINX_ROOT/driver/;
+        root $NGINX_ROOT;
+        add_header Cache-Control "no-cache";
         try_files \$uri \$uri/ /driver/index.html;
     }
 
     location / {
+        add_header Cache-Control "no-cache";
         root $NGINX_ROOT/passenger;
         try_files \$uri \$uri/ /passenger/index.html;
     }
@@ -351,7 +385,10 @@ AWK
 
 echo "Preparing iMac application directories..."
 run_ssh "mkdir -p '$REMOTE_ROOT/backend' '$REMOTE_ROOT/frontend' '$REMOTE_ROOT/db'"
-run_scp "$BACKEND_JAR" "$REMOTE_ROOT/backend/airport-shuttle-ws.jar"
+# Never truncate the files used by a running JVM or its supervisor.
+release="$REMOTE_ROOT/backend/${STAGING##*/}"
+run_scp "$BACKEND_JAR" "$release.jar"
+run_scp "scripts/supervise-backend.sh" "$release.sh"
 run_scp "$STAGING/start-backend.sh" "$REMOTE_ROOT/backend/start-backend.sh"
 if [ "$USE_EXISTING_TMS_DB" = "true" ]; then
   run_scp "$STAGING/prepare-existing-db-env.sh" "$REMOTE_ROOT/backend/prepare-existing-db-env.sh"
@@ -376,11 +413,11 @@ else
 fi
 
 echo "Installing backend and web interfaces on the iMac..."
-run_ssh "set -e; test -x '$JAVA_BIN'; $DB_PREPARE_CMD; chmod 700 '$REMOTE_ROOT/backend/start-backend.sh'; '$REMOTE_ROOT/backend/start-backend.sh'; sudo mkdir -p '$NGINX_ROOT'/passenger '$NGINX_ROOT'/dispatcher '$NGINX_ROOT'/driver; for role in passenger dispatcher driver; do sudo find '$NGINX_ROOT/'\$role -mindepth 1 -maxdepth 1 -exec rm -rf {} +; sudo tar -C '$NGINX_ROOT/'\$role -xzf '$REMOTE_ROOT/frontend/'\$role.tgz; done; sudo mkdir -p '$(dirname "$NGINX_CONF")'; sudo cp '$REMOTE_ROOT/airport-shuttle.conf' '$NGINX_CONF'; awk -v target='$SERVER_NAME' -f '$REMOTE_ROOT/replace-root-server.awk' /usr/local/etc/nginx/nginx.conf > '$REMOTE_ROOT/nginx.conf.tmp'; sudo cp '$REMOTE_ROOT/nginx.conf.tmp' /usr/local/etc/nginx/nginx.conf; if ! grep -Fq '$NGINX_CONF' /usr/local/etc/nginx/nginx.conf; then awk -v include='$NGINX_CONF' -f '$REMOTE_ROOT/insert-nginx-include.awk' /usr/local/etc/nginx/nginx.conf > '$REMOTE_ROOT/nginx.conf.tmp'; sudo cp '$REMOTE_ROOT/nginx.conf.tmp' /usr/local/etc/nginx/nginx.conf; fi; sudo '$NGINX_BIN' -t -c /usr/local/etc/nginx/nginx.conf; sudo '$NGINX_BIN' -s reload -c /usr/local/etc/nginx/nginx.conf"
+run_ssh "set -e; test -x '$JAVA_BIN'; $DB_PREPARE_CMD; mv '$release.sh' '$REMOTE_ROOT/backend/supervise-backend.sh'; mv '$release.jar' '$REMOTE_ROOT/backend/airport-shuttle-ws.jar'; chmod 700 '$REMOTE_ROOT/backend/start-backend.sh'; '$REMOTE_ROOT/backend/start-backend.sh'; sudo mkdir -p '$NGINX_ROOT'/passenger '$NGINX_ROOT'/dispatcher '$NGINX_ROOT'/driver; for role in passenger dispatcher driver; do sudo find '$NGINX_ROOT/'\$role -mindepth 1 -maxdepth 1 -exec rm -rf {} +; sudo tar -C '$NGINX_ROOT/'\$role -xzf '$REMOTE_ROOT/frontend/'\$role.tgz; done; sudo mkdir -p '$(dirname "$NGINX_CONF")'; sudo cp '$REMOTE_ROOT/airport-shuttle.conf' '$NGINX_CONF'; awk -v target='$SERVER_NAME' -f '$REMOTE_ROOT/replace-root-server.awk' /usr/local/etc/nginx/nginx.conf > '$REMOTE_ROOT/nginx.conf.tmp'; sudo cp '$REMOTE_ROOT/nginx.conf.tmp' /usr/local/etc/nginx/nginx.conf; if ! grep -Fq '$NGINX_CONF' /usr/local/etc/nginx/nginx.conf; then awk -v include='$NGINX_CONF' -f '$REMOTE_ROOT/insert-nginx-include.awk' /usr/local/etc/nginx/nginx.conf > '$REMOTE_ROOT/nginx.conf.tmp'; sudo cp '$REMOTE_ROOT/nginx.conf.tmp' /usr/local/etc/nginx/nginx.conf; fi; sudo '$NGINX_BIN' -t -c /usr/local/etc/nginx/nginx.conf; sudo '$NGINX_BIN' -s reload -c /usr/local/etc/nginx/nginx.conf"
 
 echo "Airport Shuttle production deployment completed on the iMac."
-echo "Backend: http://$SERVER_NAME/api/health"
-echo "Passenger: http://$SERVER_NAME/passenger/"
-echo "Dispatcher: http://$SERVER_NAME/dispatcher/"
-echo "Driver: http://$SERVER_NAME/driver/"
+echo "Backend: https://$SERVER_NAME/api/health"
+echo "Passenger: https://$SERVER_NAME/passenger/"
+echo "Dispatcher: https://$SERVER_NAME/dispatcher/"
+echo "Driver: https://$SERVER_NAME/driver/"
 echo "The existing $SERVER_NAME root site was replaced as requested."

@@ -13,12 +13,15 @@ if(background&&existsSync(pidFile)){const pid=Number(readFileSync(pidFile,'utf8'
 if(background)mkdirSync(runtime,{recursive:true});
 if(background)copyFileSync(jar,runtimeJar);
 const log=background?openSync(new URL('server.log',runtime),'a',0o600):undefined;
-const child=spawn('java',['-Xms64m','-Xmx384m','-jar',background?runtimeJar:jar],{cwd:new URL('../airport-shuttle-ws/',import.meta.url),stdio:background?['ignore',log,log]:'inherit',env,detached:background});
+const supervisor=fileURLToPath(new URL('./supervise-backend.sh',import.meta.url));
+const command=background?'/bin/bash':'java';
+const args=background?[supervisor,'java',runtimeJar]:['-Xms64m','-Xmx384m','-jar',jar];
+const child=spawn(command,args,{cwd:new URL('../airport-shuttle-ws/',import.meta.url),stdio:background?['ignore',log,log]:'inherit',env,detached:background});
 if(background){
  writeFileSync(pidFile,String(child.pid),{mode:0o600});child.unref();
  let healthy=false;
  // Flyway migrations can take longer on local MySQL, especially on first startup.
- for(let i=0;i<120;i++){try{if((await fetch('http://localhost:'+(env.PORT||'8088')+'/api/health',{signal:AbortSignal.timeout(1000)})).ok){healthy=true;break}}catch{}await new Promise(resolve=>setTimeout(resolve,500))}
+ for(let i=0;i<120;i++){if(child.exitCode!==null||child.signalCode)break;try{if((await fetch('http://localhost:'+(env.PORT||'8088')+'/api/health',{signal:AbortSignal.timeout(1000)})).ok){healthy=true;break}}catch{}await new Promise(resolve=>setTimeout(resolve,500))}
  if(!healthy){try{child.kill('SIGTERM')}catch{}console.error('Server did not become healthy within 60 seconds. Check .runtime/server.log.');process.exit(1)}
  console.log('Airport Shuttle is running at http://localhost:'+(env.PORT||'8088')+'/passenger/');process.exit(0);
 }
