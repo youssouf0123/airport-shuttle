@@ -17,6 +17,7 @@
  <div *ngIf="url">
   <input readonly #address [value]="url" aria-label="Tracking link" (click)="address.select()">
   <div class="tools">
+   <button *ngIf="native" (click)="shareLink()">{{fr?"Partager…":"Share…"}}</button>
    <button (click)="copy(address)">{{copied?(fr?'Copié':'Copied'):(fr?'Copier':'Copy')}}</button>
    <a [href]="'https://wa.me/?text='+encoded" target="_blank" rel="noreferrer">WhatsApp</a>
    <a [href]="'sms:?body='+encoded">SMS</a>

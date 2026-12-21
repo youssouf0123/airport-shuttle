@@ -7,3 +7,22 @@ dist/
 .metadata/
 test-results/
 playwright-report/
+
+# Local signing material for mobile releases
+*.keystore
+*.jks
+*.p12
+*.mobileprovision
+**/android/key.properties
+**/android/keystore.properties
+
+# Generated native build output
+**/android/app/build/
+**/ios/App/Pods/
+**/ios/DerivedData/
+.DS_Store
+**/.DS_Store
+*.log
+.classpath
+.project
+.settings/

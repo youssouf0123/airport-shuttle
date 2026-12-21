@@ -183,6 +183,7 @@ JAVA_BIN=$(shell_quote "$JAVA_BIN")
 PID_FILE="\$APP_DIR/backend.pid"
 set -a
 . "\$APP_DIR/backend.env"
+if [ -r "\$APP_DIR/shuttle-fcm.json" ]; then SHUTTLE_FCM_KEY="\$APP_DIR/shuttle-fcm.json"; fi
 set +a
 if [ -f "\$PID_FILE" ] && kill -0 "\$(cat "\$PID_FILE")" 2>/dev/null; then
   old_pid="\$(cat "\$PID_FILE")"

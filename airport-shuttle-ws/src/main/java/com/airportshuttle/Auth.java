@@ -227,7 +227,9 @@ public class Auth {
 		var session = request.getSession(false);
 		if (session != null) {
 			User u = user(request);
+            db.update("DELETE FROM mobile_devices WHERE user_id=? AND session_hash=SHA2(?,256)",u.id(),session.getId());
             if ("DRIVER".equals(u.role())) {
+                db.update("DELETE FROM mobile_location_grants WHERE driver_id=?",u.id());
                 db.update("UPDATE users SET duty='OFFLINE',"+DriverPresence.CLEAR+" WHERE id=?",u.id());
                 updates.dutyChanged();
             }
@@ -285,7 +287,7 @@ public class Auth {
 								&& !"1".equals(request.getHeader("X-Shuttle-Request")))
 							throw error(403, "Request verification failed.");
 						if (!Set.of("/api/auth/login", "/api/auth/register", "/api/auth/verify-email",
-								"/api/auth/password-reset/request", "/api/auth/password-reset/complete", "/api/health", "/api/safety/track", "/api/safety/track/photo")
+								"/api/auth/password-reset/request", "/api/auth/password-reset/complete", "/api/health", "/api/safety/track", "/api/safety/track/photo","/api/availability/native-fix")
 								.contains(request.getRequestURI())) {
 							User current = user(request);
                             DispatchControl.check(request,db,current);

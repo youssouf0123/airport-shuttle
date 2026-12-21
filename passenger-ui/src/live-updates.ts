@@ -19,7 +19,7 @@ export function followTrips(role:string, refresh:()=>Promise<void>, healthy:()=>
     schedule(failures?Math.min(60000,3000*2**failures):connected?30000+Math.random()*3000:5000+Math.random()*1000);
   }
   function connect(){
-    if(!visible()||!window.EventSource)return;
+    if(!visible()||!window.EventSource||document.documentElement.classList.contains("shuttle-native"))return;
     const base=String((globalThis as any).__AIRPORT_API_BASE__||'').replace(/\/$/,'');
     const stream=new EventSource(base+'/api/trip-updates?workspace='+encodeURIComponent(role),{withCredentials:true});
     source=stream;

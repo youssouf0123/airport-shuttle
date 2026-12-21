@@ -61,3 +61,10 @@ body ion-app{height:auto;max-height:none;contain:none!important}
 .booking-form .pickup-time button{font:inherit;font-size:12px;font-weight:700;border:1px solid currentColor;color:inherit;background:transparent;padding:4px 9px;border-radius:14px;cursor:pointer}
 .booking-form .pickup-time button[aria-pressed=true]{background:#08735f;color:white;border-color:#08735f}
 .booking-form .pickup-time input{width:100%;min-width:0;margin-top:6px}
+
+.shuttle-native .topbar{padding-top:env(safe-area-inset-top);height:calc(74px + env(safe-area-inset-top))}
+.shuttle-native .side-nav{padding-top:calc(16px + env(safe-area-inset-top))}
+.shuttle-native main.page{height:calc(100dvh - 74px - env(safe-area-inset-top))!important;padding-bottom:calc(24px + env(safe-area-inset-bottom))}
+
+.auth-form label.biometric-opt{display:flex;align-items:center;gap:10px;line-height:1.45;font-size:14px}
+.auth-form .biometric-opt input[type=checkbox]{flex:0 0 21px;width:21px;height:21px;accent-color:#08745f}

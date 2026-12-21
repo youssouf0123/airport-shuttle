@@ -1,0 +1,11 @@
+import {execFileSync} from 'node:child_process';
+import {writeFileSync,readFileSync} from 'node:fs';
+import {basename} from 'node:path';
+const role=basename(process.cwd()).replace(/-ui$/,'');
+if(!['passenger','driver'].includes(role))throw Error('Run from passenger-ui or driver-ui');
+const out='dist/native/browser';
+execFileSync('npm',['run','build','--','--base-href','/','--output-path','dist/native'],{stdio:'inherit'});
+writeFileSync(out+'/config.js',"globalThis.__AIRPORT_API_BASE__ = 'https://managetransportation.com';\n");
+const html=readFileSync(out+'/index.html','utf8');
+if(!html.includes('<base href="/">')||!html.includes('config.js'))throw Error('Invalid mobile entry point');
+writeFileSync(out+'/index.html',html.replace('initial-scale=1','initial-scale=1, viewport-fit=cover'));

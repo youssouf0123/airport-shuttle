@@ -69,6 +69,7 @@ public class DriverPresence {
     public Map<String,Object> change(HttpServletRequest r,@Valid @RequestBody Change input){
         long id=driver(r);
         lock(id);
+        db.update("DELETE FROM mobile_location_grants WHERE driver_id=?",id);
         if(input.status()==Duty.ONLINE){
             if(!db.queryForObject("SELECT "+FleetValidity.ON_ROUTE+" FROM users u WHERE u.id=?",Boolean.class,id))
                 FleetValidity.require(db,id,java.time.Instant.now());
@@ -107,6 +108,49 @@ public class DriverPresence {
         if(db.update("UPDATE users u SET map_lat=?,map_lng=?,map_at=NOW() WHERE id=? AND active AND NOT blocked AND location_enabled AND duty='ONLINE' AND duty_seen>NOW()-INTERVAL 5 MINUTE",
                      fix.lat(),fix.lng(),id)==0)throw error(409,"Go online to share your position.");
         notifyRiders(id);
+    }
+
+    // The OS service receives a write-only grant, never a browser session cookie.
+    @PostMapping("/availability/native-grant")
+    @Transactional
+    public Map<String,String> grant(HttpServletRequest request){
+        long id=driver(request);
+        lock(id);
+        if(!"ONLINE".equals(read(id).get("status")))throw error(409,"Go online first.");
+        byte[] random=new byte[32];
+        new java.security.SecureRandom().nextBytes(random);
+        String token=Base64.getUrlEncoder().withoutPadding().encodeToString(random);
+        db.update("""
+            INSERT INTO mobile_location_grants(driver_id,token_hash,session_hash,session_pk) VALUES(?,SHA2(?,256),SHA2(?,256),?)
+            ON DUPLICATE KEY UPDATE token_hash=VALUES(token_hash),session_hash=VALUES(session_hash),session_pk=VALUES(session_pk),last_fix=0
+            """,id,token,request.getSession(false).getId(),MobilePush.sessionKey(db,request));
+        return Map.of("token",token);
+    }
+
+    public record NativeFix(@NotNull @DecimalMin("-90") @DecimalMax("90") Double latitude,
+        @NotNull @DecimalMin("-180") @DecimalMax("180") Double longitude,@NotNull Long time){}
+
+    @PostMapping("/availability/native-fix")
+    @Transactional
+    public void nativeFix(@RequestHeader("X-Shuttle-Location") String token,@Valid @RequestBody NativeFix point){
+        long now=System.currentTimeMillis();
+        if(point.time()<now-90000||point.time()>now+30000||!Double.isFinite(point.latitude())||!Double.isFinite(point.longitude()))
+            throw error(400,"Current GPS coordinates required.");
+        List<Long> ids=db.queryForList("""
+            SELECT g.driver_id FROM mobile_location_grants g JOIN SPRING_SESSION s
+              ON s.PRIMARY_ID=g.session_pk AND SHA2(s.SESSION_ID,256)=g.session_hash
+            WHERE g.token_hash=SHA2(?,256) AND s.EXPIRY_TIME>?
+            """,Long.class,token,now);
+        if(ids.isEmpty())throw error(401,"Location permission expired.");
+        long id=ids.get(0);
+        lock(id);
+        if(db.update("UPDATE mobile_location_grants SET last_fix=? WHERE driver_id=? AND token_hash=SHA2(?,256) AND last_fix<?",
+                point.time(),id,token,point.time())==0)return;
+        if(db.update("""
+            UPDATE users SET map_lat=?,map_lng=?,map_at=FROM_UNIXTIME(?/1000),duty_seen=NOW()
+            WHERE id=? AND role='DRIVER' AND active AND NOT blocked AND location_enabled AND duty='ONLINE'
+              AND duty_seen>NOW()-INTERVAL 5 MINUTE AND (map_at IS NULL OR map_at<=FROM_UNIXTIME(?/1000))
+            """,point.latitude(),point.longitude(),point.time(),id,point.time())>0)notifyRiders(id);
     }
 
     @DeleteMapping("/availability/location")

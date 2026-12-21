@@ -40,8 +40,19 @@ import {Router} from '@angular/router';
     [class.pause]="d==='BREAK'" [class.off]="d==='OFFLINE'" (click)="gps.change(d)">{{labels[d][fr?1:0]}}</button>
   </div>
   <strong class="share" *ngIf="gps.fix()">{{fr?'Partage de position actif':'Location sharing active'}}</strong>
-  <small role="status">{{gps.message()||(gps.activeRide()?(fr?'Terminez ou libérez la course avant de quitter le service.':'Finish or release your ride before going off duty.'):gps.status()==='ONLINE'?(fr?'Gardez cette page ouverte pour partager votre position.':'Keep this page visible to share your location.'):'')}}</small>
+  <button *ngIf="gps.native&&gps.status()==='ONLINE'&&!gps.background()" (click)="gps.disclosure.set(true)">{{fr?'Activer le suivi en arrière-plan':'Enable background location'}}</button>
+  <small role="status">{{gps.message()||(gps.background()?(fr?'Suivi en arrière-plan actif':'Background location active'):gps.activeRide()?(fr?'Terminez ou libérez la course avant de quitter le service.':'Finish or release your ride before going off duty.'):gps.status()==='ONLINE'?(fr?'Gardez cette page ouverte pour partager votre position.':'Keep this page visible to share your location.'):'')}}</small>
  </section>
+ <div class="confirm-backdrop" *ngIf="gps.disclosure()">
+  <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="background-title">
+   <h2 id="background-title">{{fr?'Partager votre position en arrière-plan ?':'Share your location in the background?'}}</h2>
+   <p>{{fr?'En ligne, Shuttle Driver collecte votre position GPS même quand l’application est en arrière-plan ou le téléphone verrouillé. Elle est transmise à la répartition pour les courses et aux passagers après acceptation. Le suivi cesse en pause ou hors ligne.':'While online, Shuttle Driver collects GPS location even in the background or with the screen locked. Dispatch uses it for assignments and passengers see it after acceptance. Going on break or offline stops tracking.'}}</p>
+   <div class="confirm-dialog-actions">
+    <button (click)="gps.disclosure.set(false)">{{fr?'Annuler':'Cancel'}}</button>
+    <button class="primary" (click)="gps.allowBackground()">{{fr?'Autoriser et continuer':'Allow and continue'}}</button>
+   </div>
+  </section>
+ </div>
  <div class="confirm-backdrop" *ngIf="gps.prompt()" (click)="gps.prompt.set(false)">
   <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="gps-title" (click)="$event.stopPropagation()">
    <h2 id="gps-title">{{fr?'Partage de position requis':'Location sharing required'}}</h2>

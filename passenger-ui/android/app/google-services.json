@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1094182484246",
+    "project_id": "airport-shuttle-passenger-ui",
+    "storage_bucket": "airport-shuttle-passenger-ui.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1094182484246:android:c715acba2bd79592f53837",
+        "android_client_info": {
+          "package_name": "com.managetransportation.passenger"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDuNyo3V_QQKZ-3i5uSPn-6LWF7aweyyTw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

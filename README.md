@@ -1,6 +1,6 @@
 # Airport Shuttle
 
-Three Ionic Angular web interfaces connected to one Spring Boot application and MySQL database. No Capacitor, iOS, Android, or native application projects are included.
+Three Ionic Angular web interfaces connected to one Spring Boot application and MySQL database. Passenger and Driver also have Capacitor Android and iOS projects.
 
 ## Fleet operations
 
@@ -196,3 +196,20 @@ Passengers and drivers can add up to five consenting contacts in Settings. Local
 **SOS** starts a five-second countdown in the app. Keep it open, send immediately or cancel. The backend records an incident and alerts dispatch. Dispatchers can acknowledge and resolve incidents. Acknowledgment is separate from contact message delivery. If the app cannot confirm submission, call for help directly. The police call button opens the phone dialer. SOS does not contact emergency services automatically.
 
 For external devices, configure PASSENGER_PUBLIC_URL with the public HTTPS address of the passenger app including any base path. Localhost links only work on the same machine. For automatic contact messages configure TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN in the backend environment. Enable SMS_ENABLED with TWILIO_FROM for SMS. For opted-in WhatsApp recipients set WHATSAPP_ENABLED and TWILIO_WHATSAPP_FROM (international number without the whatsapp prefix) and TWILIO_WHATSAPP_SAFETY_TEMPLATE (approved Content SID). Template variables 1 through 5 are the alert title, name, vehicle, position with timestamp or unavailable notice, and tracking URL. Restart the backend after configuration. Verify delivery on consenting test devices before rollout. Provider submission alone does not confirm receipt.
+
+### Passenger and Driver mobile builds
+
+The two Capacitor projects bundle the Angular files locally and connect to the production API at https://managetransportation.com. Test actions affect live records. Use dedicated test accounts. Dispatcher stays web-only.
+
+Install dependencies with `npm ci --prefix passenger-ui` and `npm ci --prefix driver-ui`. Use Node 22.12 or newer within the package engine range, JDK 21 and Android SDK 36. From the root, `npm run mobile:apk` builds both Android debug packages in `dist/mobile`. The web build remains separate. After changing Angular sources, always sync before building from an IDE.
+
+- `npm run mobile:android --prefix passenger-ui` syncs and opens Android Studio.
+- `npm run mobile:ios --prefix passenger-ui` syncs and opens the Xcode project. Complete Xcode's first-run setup and select your signing team for a device build.
+- Substitute `driver-ui` to open Driver. Identifiers are `com.managetransportation.passenger` and `com.managetransportation.driver`.
+
+Mobile sessions use Capacitor HTTP with the same role-specific API. Trip updates refresh on resume and poll in the foreground. For optional biometric login, select the save option when signing in. The OS protects saved credentials with the currently enrolled biometrics. Remove saved sign-in on shared phones. Enable ride alerts in Settings. Drivers approve background location before going online. The native service posts fixes with a session-bound, location-only credential. Break and offline end tracking. OS restrictions, termination or session expiry may interrupt sharing. Do not distribute debug APKs publicly. Store releases require separate signing, store metadata, privacy review, and real-device testing. Keep signing keys outside the project.
+
+
+### Native alerts
+
+The iMac launcher reads a private Firebase sender key from `backend/shuttle-fcm.json` if present. The account needs only cloudmessaging.messages.create for the Passenger and Driver projects. Local processes can supply SHUTTLE_FCM_KEY as a file path. Never commit the sender key. Mobile registration uses the existing session and stops on sign-out. Driver offers expire with the assignment. The Firebase client configuration files identify the apps and are separate from the private sender credential. For iOS, select an Apple developer team with Push Notifications enabled and upload its APNs credentials in Firebase for both projects before physical device tests.

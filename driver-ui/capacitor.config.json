@@ -1,0 +1,17 @@
+{
+  "appId": "com.managetransportation.driver",
+  "appName": "Shuttle Driver",
+  "webDir": "dist/native/browser",
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    },
+    "FirebaseMessaging": {
+      "presentationOptions": [
+        "alert",
+        "sound"
+      ]
+    }
+  },
+  "loggingBehavior": "none"
+}

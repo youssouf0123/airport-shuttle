@@ -1080,4 +1080,38 @@ class WorkflowTest {
             assertThat(t.path("paymentMethod").isNull()).isTrue();
         }
     }
+
+    @Autowired MobilePush mobile;
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    @Test void nativeNotificationsFollowDeviceOwnershipAndPendingOffers() throws Exception {
+        var device=Map.of("token","token:mobile-fixture","language","fr");
+        call("POST","/api/push/mobile",dispatch,device,403);
+        call("POST","/api/push/mobile",driver,device,200);
+        call("POST","/api/push/mobile",driver,device,200);
+        call("POST","/api/push/mobile",passenger,Map.of("token","passenger-fixture","language","en"),200);
+        assertThat(mobile.pending()).isEmpty();
+        var ride=assign(book());
+        assertThat(mobile.pending()).hasSize(2);
+        db.update("UPDATE trips SET offer_until=NOW()-INTERVAL 1 SECOND WHERE id=?",ride.path("id").asLong());
+        assertThat(mobile.pending()).hasSize(1);
+        call("DELETE","/api/push/mobile",passenger,null,200);
+        assertThat(mobile.pending()).isEmpty();
+        call("POST","/api/auth/logout",driver,null,200);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM mobile_devices WHERE token='token:mobile-fixture'",Integer.class)).isZero();
+    }
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    @Test void nativeFixNeedsCurrentGrantAndStopsAtBreak() throws Exception {
+        String grant="/api/availability/native-grant",path="/api/availability/native-fix";
+        call("POST",grant,passenger,null,403);
+        var token=call("POST",grant,driver,null,200).path("token").asText();
+        var body=json.writeValueAsString(Map.of("latitude",12.333,"longitude",-8.4,"time",System.currentTimeMillis(),"source","native"));
+        for(String key:List.of("invalid",token)){
+            mvc.perform(post(path).header("X-Shuttle-Request","1").header("X-Shuttle-Location",key)
+                .contentType("application/json").content(body)).andExpect(status().is(key.equals(token)?200:401));
+        }
+        assertThat(db.queryForObject("SELECT map_lat FROM users WHERE id=?",Double.class,driverId)).isEqualTo(12.333);
+        call("PUT","/api/availability",driver,Map.of("status","BREAK"),200);
+        mvc.perform(post(path).header("X-Shuttle-Request","1").header("X-Shuttle-Location",token)
+                .contentType("application/json").content(body)).andExpect(status().isUnauthorized());
+    }
 }

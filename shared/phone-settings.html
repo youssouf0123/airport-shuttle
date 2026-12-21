@@ -1,0 +1,20 @@
+<article class="support-card" *ngIf="phone.native">
+ <h2>{{phone.fr?'Sur ce téléphone':'On this phone'}}</h2>
+ <div class="support-row">
+  <div><strong>{{phone.fr?'Notifications de course':'Ride notifications'}}</strong>
+   <p>{{phone.fr?'Recevez les alertes même si l’application est en arrière-plan.':'Get trip alerts even when the app is in the background.'}}</p>
+  </div>
+  <button type="button" class="phone-action" [disabled]="phone.busy" (click)="phone.push?phone.disable():phone.enable()">{{phone.busy?'…':phone.push?(phone.fr?'Désactiver':'Turn off'):(phone.fr?'Activer':'Turn on')}}</button>
+ </div>
+ <div class="support-row" *ngIf="phone.testSound as test">
+  <strong>{{phone.fr?'Son des nouvelles courses':'New ride sound'}}</strong>
+  <button type="button" class="phone-action" (click)="test()">{{phone.fr?'Tester le son':'Test sound'}}</button>
+ </div>
+ <div class="support-row">
+  <div><strong>{{phone.fr?'Connexion biométrique':'Biometric sign-in'}}</strong>
+   <p>{{phone.enrolled?(phone.fr?'Activée sur ce téléphone.':'Enabled on this phone.'):(phone.fr?'Activez cette option lors de la connexion.':'Enable this when signing in with your password.')}}</p>
+  </div>
+  <button *ngIf="phone.enrolled" type="button" class="phone-action" (click)="phone.forget()">{{phone.fr?'Supprimer':'Remove'}}</button>
+ </div>
+ <p role="status" *ngIf="phone.message">{{phone.message}}</p>
+</article>

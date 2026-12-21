@@ -1,3 +1,6 @@
+import {Capacitor} from '@capacitor/core';
+import {Share} from '@capacitor/share';
+import {Filesystem,Directory} from '@capacitor/filesystem';
 import { untracked, Injectable, InjectionToken, inject, signal, effect } from '@angular/core';
 export const ROLE = new InjectionToken<string>('role');
 export interface User { id:number;name:string;email:string;phone:string|null;role:string;vehicle:string;vehicleId:number|null;vehicleLabel:string|null;seats:number;luggageCapacity:number }
@@ -47,7 +50,20 @@ export class Api {
   const apiBase=String((globalThis as any).__AIRPORT_API_BASE__||'').replace(/\/$/,'');
   const session=this.session;const res=await fetch(apiBase+'/api'+path,{credentials:apiBase?'include':'same-origin',headers:{...this.accountHeaders(),'X-Shuttle-Request':'1','X-Shuttle-Role':this.role},signal:AbortSignal.timeout(20000)});
   this.checkSession(session);if(!res.ok){let message='Could not download the receipt.';try{message=(await res.json()).message||message}catch{}throw new ApiError(message,res.status)}
-  const receipt=await res.blob();this.checkSession(session);const url=URL.createObjectURL(receipt);const link=document.createElement('a');link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  const receipt=await res.blob();this.checkSession(session);
+  if(Capacitor.isNativePlatform()){
+   const data=await new Promise<string>((resolve,reject)=>{
+    const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);
+    reader.onerror=()=>reject(reader.error);reader.readAsDataURL(receipt);
+   });
+   this.checkSession(session);
+   const path=filename.replace(/[^a-zA-Z0-9._-]/g,'_');
+   const directory=Directory.Cache;
+   const {uri}=await Filesystem.writeFile({path,directory,data});
+   await Share.share({files:[uri],title:filename});
+   return;
+  }
+  const url=URL.createObjectURL(receipt);const link=document.createElement('a');link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
  }
  async vehicleReference(year?:number|null,make?:string,model?:string){const params=new URLSearchParams();if(year)params.set('year',String(year));if(make)params.set('make',make);if(model)params.set('model',model);return this.request<VehicleReference>('/vehicle-reference'+(params.toString()?'?'+params.toString():''));}
  clearData(){

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Shuttle Passenger</string>
+    <string name="title_activity_main">Shuttle Passenger</string>
+    <string name="package_name">com.managetransportation.passenger</string>
+    <string name="custom_url_scheme">com.managetransportation.passenger</string>
+</resources>

@@ -1,3 +1,4 @@
+import {PhoneSettings} from './phone';
 import { SafetyContacts } from './safety';
 import { LocationSharing } from "./location-sharing";
 import { Component, inject } from '@angular/core';
@@ -46,7 +47,7 @@ const supportStyles = `
 
 @Component({
   standalone: true,
-  imports: [SafetyContacts,CommonModule, IonIcon, TranslatePipe],
+  imports: [PhoneSettings,SafetyContacts,CommonModule, IonIcon, TranslatePipe],
   styles: [supportStyles,`
     .toggle-line{display:flex;align-items:center;justify-content:space-between;gap:16px}
     .toggle-line h2{margin:0;font-size:18px}
@@ -72,6 +73,7 @@ const supportStyles = `
         <p *ngIf="!gps.activeRide()&&gps.status()==='ONLINE'">{{gps.fr?'Passez hors ligne pour désactiver le partage.':'Go offline to turn off sharing.'}}</p>
         <p *ngIf="gps.enabled()&&gps.status()!=='ONLINE'">{{gps.fr?'Sélectionnez En ligne et autorisez la localisation.':'Select Online above and allow location access.'}}</p>
       </article>
+      <phone-settings/>
       <safety-contacts/>
     </section>`
 })

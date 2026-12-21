@@ -1,3 +1,6 @@
+import {BackgroundGeolocation} from '@capgo/background-geolocation';
+import {Capacitor} from '@capacitor/core';
+import {Geolocation} from '@capacitor/geolocation';
 import {computed,inject,Injectable,signal} from '@angular/core';
 import {Api} from './api';
 import {I18n} from './i18n';
@@ -31,6 +34,49 @@ export class LocationSharing {
  private lastSync=0;
  private reading=false;
  private owner?:number;
+ readonly native=Capacitor.isNativePlatform();
+ disclosure=signal(false);
+ background=signal(false);
+ private watcher:Promise<void>=Promise.resolve();
+ private tracking=false;
+ private get consent(){return 'driver.background.v1.'+this.owner}
+ private track(on:boolean){
+  if(!this.native||this.tracking===on)return;
+  this.tracking=on;
+  const session=this.session;
+  this.watcher=this.watcher.then(async()=>{
+   if(!on){
+    this.background.set(false);
+    await BackgroundGeolocation.stop().catch(()=>{});
+    return;
+   }
+   if(!this.current(session)||!this.tracking)return;
+   const base=String((globalThis as any).__AIRPORT_API_BASE__);
+   const {token}=await this.api.request<{token:string}>('/availability/native-grant','POST');
+   if(!this.current(session)||!this.tracking)return;
+   await BackgroundGeolocation.start({
+    backgroundTitle:'Shuttle Driver',
+    backgroundMessage:this.fr?'En ligne · Votre position est partagée':'Online · Sharing your location',
+    stale:false,distanceFilter:0,minIntervalMs:15000,
+    url:base+'/api/availability/native-fix',
+    headers:{'X-Shuttle-Request':'1','X-Shuttle-Location':token}
+   },(_,error)=>{
+    if(error&&this.current(session)&&this.tracking)this.trackingFailed();
+   });
+   if(this.current(session)&&this.tracking)this.background.set(true);
+  }).catch(()=>{if(this.current(session)&&this.tracking)this.trackingFailed()});
+ }
+ private trackingFailed(){
+  this.track(false);
+  this.message.set(this.fr?'Suivi en arrière-plan indisponible. Gardez l’application ouverte.':'Background tracking unavailable. Keep the app open.');
+ }
+ async allowBackground(){
+  this.disclosure.set(false);
+  if(!this.owner)return;
+  localStorage.setItem(this.consent,'yes');
+  if(this.status()==='ONLINE'){this.message.set('');this.track(true)}
+  else await this.change('ONLINE');
+ }
 
  start(){
   this.stop();
@@ -40,6 +86,7 @@ export class LocationSharing {
  }
  stop(){
   clearInterval(this.timer);
+  this.track(false);this.disclosure.set(false);
   this.session++;
   this.owner=undefined;
   this.documents.set(null);
@@ -57,7 +104,8 @@ export class LocationSharing {
   this.status.set(data.status);
   this.enabled.set(!!data.enabled);
   this.lastSync=Date.now();
-  if(data.status!=='ONLINE'||!data.enabled)this.fix.set(null);
+  if(data.status!=='ONLINE'||!data.enabled){this.fix.set(null);this.track(false)}
+  else if(this.native&&localStorage.getItem(this.consent)==='yes'&&!document.hidden)this.track(true);
  }
  private async sync(){
   if(this.busy())return;
@@ -94,6 +142,7 @@ export class LocationSharing {
   if(this.busy()||next===this.status())return;
   if(next==='ONLINE'){
    if(!this.enabled()){this.prompt.set(true);return}
+   if(this.native&&localStorage.getItem(this.consent)!=='yes'){this.disclosure.set(true);return}
    return this.locate(true);
   }
   if(this.activeRide())return;
@@ -115,17 +164,18 @@ export class LocationSharing {
   try{
    let p:GeolocationPosition;
    try{
-    p=await new Promise<GeolocationPosition>((resolve,reject)=>
-     navigator.geolocation.getCurrentPosition(resolve,reject,{enableHighAccuracy:join||this.activeRide(),maximumAge:0,timeout:15000}));
+    const options={enableHighAccuracy:join||this.activeRide(),maximumAge:0,timeout:15000};
+    p=Capacitor.isNativePlatform()?await Geolocation.getCurrentPosition(options) as unknown as GeolocationPosition:await new Promise<GeolocationPosition>((resolve,reject)=>
+     navigator.geolocation.getCurrentPosition(resolve,reject,options));
    }catch(e){
     if(!this.current(token))return;
     this.fix.set(null);
-    this.message.set((e as GeolocationPositionError)?.code===1?
-     (this.fr?'Autorisez la localisation dans les paramètres du site, puis sélectionnez En ligne.':'Allow Location in your browser’s site settings, then select Online.'):
+    this.message.set(['1','OS-PLUG-GLOC-0003'].includes(String((e as GeolocationPositionError)?.code))?
+     (this.fr?'Autorisez la localisation dans les paramètres, puis sélectionnez En ligne.':'Allow Location in Settings, then select Online.'):
      (this.fr?'Position indisponible. Vérifiez le GPS et la connexion sécurisée.':'Location unavailable. Check GPS and use HTTPS or localhost.'));
     if(!join){
      await this.api.request('/availability/location','DELETE');
-     if(this.current(token))this.status.set('OFFLINE');
+     if(this.current(token)){this.status.set('OFFLINE');this.track(false)}
     }
     return;
    }

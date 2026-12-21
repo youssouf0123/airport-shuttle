@@ -2,6 +2,7 @@
   "name": "airport-shuttle", "version": "1.0.0", "private": true,
   "engines": {"node": ">=22.12.0 <25"},
   "scripts": {
+    "mobile:apk": "bash scripts/android-debug.sh",
     "build": "node scripts/build.mjs",
     "start": "node scripts/start.mjs",
     "start:background": "node scripts/start.mjs --background",

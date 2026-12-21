@@ -1,1 +1,48 @@
-{"name":"airport-shuttle-driver","version":"1.0.0","private":true,"engines":{"node":">=22.12.0 <25"},"scripts":{"start":"ng serve driver --port 4202 --proxy-config proxy.json","build":"ng build driver"},"dependencies":{"@angular/common":"20.3.30","@angular/compiler":"20.3.30","@angular/core":"20.3.30","@angular/forms":"20.3.30","@angular/platform-browser":"20.3.30","@angular/router":"20.3.30","@ionic/angular":"8.8.19","ionicons":"7.4.0","leaflet":"1.9.4","rxjs":"7.8.2","tslib":"2.8.1","zone.js":"0.15.1"},"devDependencies":{"@angular/build":"20.3.36","@angular/cli":"20.3.36","@angular/compiler-cli":"20.3.30","typescript":"5.9.3","@types/leaflet":"1.9.21"}}
+{
+  "name": "airport-shuttle-driver",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.12.0 <25"
+  },
+  "scripts": {
+    "start": "ng serve driver --port 4202 --proxy-config proxy.json",
+    "build": "ng build driver",
+    "mobile:build": "node ../scripts/mobile-build.mjs",
+    "mobile:sync": "npm run mobile:build && cap sync",
+    "mobile:android": "npm run mobile:sync && cap open android",
+    "mobile:ios": "npm run mobile:sync && cap open ios"
+  },
+  "dependencies": {
+    "@angular/common": "20.3.30",
+    "@angular/compiler": "20.3.30",
+    "@angular/core": "20.3.30",
+    "@angular/forms": "20.3.30",
+    "@angular/platform-browser": "20.3.30",
+    "@angular/router": "20.3.30",
+    "@capacitor-firebase/messaging": "^8.7.0",
+    "@capacitor/android": "^8.7.1",
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/core": "^8.7.1",
+    "@capacitor/geolocation": "^8.2.6",
+    "@capacitor/ios": "^8.7.1",
+    "@capacitor/network": "^8.0.1",
+    "@capacitor/share": "^8.0.3",
+    "@capgo/background-geolocation": "^8.6.5",
+    "@capgo/capacitor-native-biometric": "^8.9.3",
+    "@ionic/angular": "8.8.19",
+    "ionicons": "7.4.0",
+    "leaflet": "1.9.4",
+    "rxjs": "7.8.2",
+    "tslib": "2.8.1",
+    "zone.js": "0.15.1"
+  },
+  "devDependencies": {
+    "@angular/build": "20.3.36",
+    "@angular/cli": "20.3.36",
+    "@angular/compiler-cli": "20.3.30",
+    "@capacitor/cli": "^8.7.1",
+    "@types/leaflet": "1.9.21",
+    "typescript": "5.9.3"
+  }
+}

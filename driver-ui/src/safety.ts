@@ -1,3 +1,5 @@
+import {Capacitor} from '@capacitor/core';
+import {Share} from '@capacitor/share';
 import {Component,inject,Input,ViewChild,ElementRef} from '@angular/core';
 import {CommonModule} from '@angular/common';
 import {FormsModule} from '@angular/forms';
@@ -17,6 +19,11 @@ export class SafetyContacts extends ContactForm {
  templateUrl:'../../shared/actions.html',styleUrl:'../../shared/safety.css'})
 export class SafetyActions extends RideActions {
  private i18n=inject(I18n);
+ native=Capacitor.isNativePlatform();
+ async shareLink(){
+  try{await Share.share({url:this.url,title:this.fr?'Suivre ma course':'Track my ride'})}
+  catch{ /* The sheet can be dismissed without sending. */ }
+ }
  passenger=inject(Api).role==='PASSENGER';
  get fr(){return this.i18n.language()==='fr'}
  constructor(){super(inject(Api))}

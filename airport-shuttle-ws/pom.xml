@@ -4,6 +4,7 @@
  <groupId>com.airportshuttle</groupId><artifactId>airport-shuttle-ws</artifactId><version>1.0.0</version>
  <properties><java.version>17</java.version></properties>
  <dependencies>
+  <dependency><groupId>com.google.auth</groupId><artifactId>google-auth-library-oauth2-http</artifactId><version>1.39.0</version></dependency>
   <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>
   <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-mail</artifactId></dependency>
   <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-jdbc</artifactId></dependency>
