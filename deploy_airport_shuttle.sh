@@ -267,7 +267,17 @@ server {
     listen 80;
     listen [::]:80;
     server_name $SERVER_NAME www.$SERVER_NAME;
-    return 308 https://$SERVER_NAME\$request_uri;
+    # The HTTPS edge can forward to the HTTP listener. Avoid redirecting it back to itself.
+    if (\$http_x_forwarded_proto != https) { return 308 https://$SERVER_NAME\$request_uri; }
+    location / {
+        proxy_pass https://127.0.0.1:443;
+        proxy_ssl_server_name on;
+        proxy_ssl_name $SERVER_NAME;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_buffering off;
+    }
 }
 
 server {
@@ -413,7 +423,7 @@ else
 fi
 
 echo "Installing backend and web interfaces on the iMac..."
-run_ssh "set -e; test -x '$JAVA_BIN'; $DB_PREPARE_CMD; mv '$release.sh' '$REMOTE_ROOT/backend/supervise-backend.sh'; mv '$release.jar' '$REMOTE_ROOT/backend/airport-shuttle-ws.jar'; chmod 700 '$REMOTE_ROOT/backend/start-backend.sh'; '$REMOTE_ROOT/backend/start-backend.sh'; sudo mkdir -p '$NGINX_ROOT'/passenger '$NGINX_ROOT'/dispatcher '$NGINX_ROOT'/driver; for role in passenger dispatcher driver; do sudo find '$NGINX_ROOT/'\$role -mindepth 1 -maxdepth 1 -exec rm -rf {} +; sudo tar -C '$NGINX_ROOT/'\$role -xzf '$REMOTE_ROOT/frontend/'\$role.tgz; done; sudo mkdir -p '$(dirname "$NGINX_CONF")'; sudo cp '$REMOTE_ROOT/airport-shuttle.conf' '$NGINX_CONF'; awk -v target='$SERVER_NAME' -f '$REMOTE_ROOT/replace-root-server.awk' /usr/local/etc/nginx/nginx.conf > '$REMOTE_ROOT/nginx.conf.tmp'; sudo cp '$REMOTE_ROOT/nginx.conf.tmp' /usr/local/etc/nginx/nginx.conf; if ! grep -Fq '$NGINX_CONF' /usr/local/etc/nginx/nginx.conf; then awk -v include='$NGINX_CONF' -f '$REMOTE_ROOT/insert-nginx-include.awk' /usr/local/etc/nginx/nginx.conf > '$REMOTE_ROOT/nginx.conf.tmp'; sudo cp '$REMOTE_ROOT/nginx.conf.tmp' /usr/local/etc/nginx/nginx.conf; fi; sudo '$NGINX_BIN' -t -c /usr/local/etc/nginx/nginx.conf; sudo '$NGINX_BIN' -s reload -c /usr/local/etc/nginx/nginx.conf"
+run_ssh "set -e; test -x '$JAVA_BIN'; $DB_PREPARE_CMD; mv '$release.sh' '$REMOTE_ROOT/backend/supervise-backend.sh'; mv '$release.jar' '$REMOTE_ROOT/backend/airport-shuttle-ws.jar'; chmod 700 '$REMOTE_ROOT/backend/start-backend.sh'; '$REMOTE_ROOT/backend/start-backend.sh'; sudo mkdir -p '$NGINX_ROOT'/passenger '$NGINX_ROOT'/dispatcher '$NGINX_ROOT'/driver; for role in passenger dispatcher driver; do sudo find '$NGINX_ROOT/'\$role -mindepth 1 -maxdepth 1 -exec rm -rf {} +; sudo tar -C '$NGINX_ROOT/'\$role -xzf '$REMOTE_ROOT/frontend/'\$role.tgz; sudo chmod -R a+rX '$NGINX_ROOT/'\$role; done; sudo mkdir -p '$(dirname "$NGINX_CONF")'; sudo cp '$REMOTE_ROOT/airport-shuttle.conf' '$NGINX_CONF'; awk -v target='$SERVER_NAME' -f '$REMOTE_ROOT/replace-root-server.awk' /usr/local/etc/nginx/nginx.conf > '$REMOTE_ROOT/nginx.conf.tmp'; sudo cp '$REMOTE_ROOT/nginx.conf.tmp' /usr/local/etc/nginx/nginx.conf; if ! grep -Fq '$NGINX_CONF' /usr/local/etc/nginx/nginx.conf; then awk -v include='$NGINX_CONF' -f '$REMOTE_ROOT/insert-nginx-include.awk' /usr/local/etc/nginx/nginx.conf > '$REMOTE_ROOT/nginx.conf.tmp'; sudo cp '$REMOTE_ROOT/nginx.conf.tmp' /usr/local/etc/nginx/nginx.conf; fi; sudo '$NGINX_BIN' -t -c /usr/local/etc/nginx/nginx.conf; sudo '$NGINX_BIN' -s reload -c /usr/local/etc/nginx/nginx.conf"
 
 echo "Airport Shuttle production deployment completed on the iMac."
 echo "Backend: https://$SERVER_NAME/api/health"
