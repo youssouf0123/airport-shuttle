@@ -128,3 +128,28 @@ translations.en.routeAndFareUpdated='Route and fare updated.';translations.fr.ro
 
 translations.en.stopPlacement='Where should the added stop go?';translations.en.stopBeforeDestination='Before the current destination';translations.en.stopAfterDestination='After the current destination (make it the new final destination)';translations.en.newDestination='New final destination';translations.en.stopBeforeHint='The current destination stays last; this stop is inserted before it.';translations.en.stopAfterHint='The current destination becomes an intermediate stop, followed by the new final destination.';
 translations.fr.stopPlacement='Où placer l’arrêt ajouté ?';translations.fr.stopBeforeDestination='Avant la destination actuelle';translations.fr.stopAfterDestination='Après la destination actuelle (nouvelle destination finale)';translations.fr.newDestination='Nouvelle destination finale';translations.fr.stopBeforeHint='La destination actuelle reste la dernière étape ; cet arrêt est ajouté avant.';translations.fr.stopAfterHint='La destination actuelle devient un arrêt intermédiaire, puis la nouvelle destination finale.';
+
+translations.en.viewReceipt='View receipt';
+translations.en.fareCalculation='Fare calculation';
+translations.en.receipt='Trip receipt';
+translations.en.fareBreakdown='Fare breakdown';
+translations.en.distanceTravelled='Estimated distance';
+translations.en.ratePerKilometer='Rate per kilometer';
+translations.en.exchangeRate='Applied exchange rate';
+translations.en.fareInUsd='Fare in USD';
+translations.en.totalFare='Total fare';
+translations.en.rateAttribution='Rates by ExchangeRate-API.com';
+translations.en.downloading='Preparing PDF…';
+translations.en.legacyFareNote='Original distance not recorded';
+translations.fr.viewReceipt='Voir le reçu';
+translations.fr.fareCalculation='Calcul du tarif';
+translations.fr.receipt='Reçu de trajet';
+translations.fr.fareBreakdown='Détail du tarif';
+translations.fr.distanceTravelled='Distance estimée';
+translations.fr.ratePerKilometer='Tarif par kilomètre';
+translations.fr.exchangeRate='Taux de change appliqué';
+translations.fr.fareInUsd='Tarif en USD';
+translations.fr.totalFare='Montant total';
+translations.fr.rateAttribution='Taux fourni par ExchangeRate-API.com';
+translations.fr.downloading='Préparation du PDF…';
+translations.fr.legacyFareNote='Distance d’origine non enregistrée';

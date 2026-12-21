@@ -13,4 +13,5 @@ const routes:Routes=[
  {path:'**',redirectTo:''}
 ];
 @Component({selector:'app-root',standalone:true,imports:[Shell,RouterOutlet],template:'<shuttle-shell><ng-template><router-outlet /></ng-template></shuttle-shell>'}) class App {}
-bootstrapApplication(App,{providers:[provideIonicAngular({mode:'md'}),provideRouter(routes),{provide:ROLE,useValue:'PASSENGER'}]}).catch(console.error);
+if(location.hash.startsWith("#track="))void import("./tracking").then(m=>bootstrapApplication(m.Tracking));
+else bootstrapApplication(App,{providers:[provideIonicAngular({mode:'md'}),provideRouter(routes),{provide:ROLE,useValue:'PASSENGER'}]}).catch(console.error);

@@ -1,0 +1,37 @@
+.view-receipt-button{display:inline-flex;align-items:center;gap:9px;margin-top:18px;padding:11px 16px;border:1px solid #087c66;border-radius:5px;background:#087c66;color:#fff;font-weight:650}
+.view-receipt-button:hover{background:#066651}
+.view-receipt-button ion-icon{font-size:19px}
+.receipt-dialog{width:min(100%,620px);max-height:min(92vh,900px);overflow:auto;background:var(--surface);border:1px solid var(--line);box-shadow:0 24px 80px #0007;border-radius:9px;padding:22px}
+.receipt-dialog-header{display:flex;align-items:center;justify-content:space-between;gap:15px;margin-bottom:18px}
+.receipt-dialog-header h2{margin:0}
+.receipt-header-actions{display:flex;align-items:center;gap:10px}
+.receipt-download{display:flex;align-items:center;gap:8px;border:0;border-radius:5px;padding:10px 14px;background:#087c66;color:#fff;font-weight:650}
+.receipt-download:hover{background:#066651}
+.receipt-download:disabled{opacity:.55}
+.receipt-download ion-icon{font-size:19px}
+.receipt-paper{max-width:480px;margin:0 auto;padding:30px 34px;background:#fff;color:#202b2b;border:1px solid #e0e7e4;box-shadow:0 7px 24px #15282012}
+.receipt-brand{display:flex;align-items:center;gap:12px;padding-bottom:21px;margin-bottom:16px;border-bottom:1px dashed #b7c7c1}
+.receipt-brand .brand-symbol{border-radius:50%}
+.receipt-brand strong,.receipt-brand small{display:block}
+.receipt-brand small{margin-top:3px;color:#657171}
+.receipt-pair{display:flex;justify-content:space-between;gap:20px;padding:9px 0;border-bottom:1px solid #e8eeeb;font-size:14px}
+.receipt-pair>span{color:#657171}
+.receipt-pair>strong{text-align:right;font-weight:600}
+.receipt-total{display:flex;justify-content:space-between;gap:16px;align-items:center;margin-top:14px;padding:15px 0;border-top:2px solid #087c66;font-size:16px;font-weight:700}
+.receipt-total strong{font-size:20px;color:#076b56}
+.receipt-disclaimer{margin:18px 0 8px;color:#657171;font-size:12px;line-height:1.5}
+.receipt-attribution{color:#657171;font-size:11px}
+.receipt-dialog{position:fixed;inset:0;margin:auto;box-sizing:border-box;width:min(620px,94vw);max-height:90dvh;color:var(--ink);background:var(--surface,#fff)}
+.receipt-dialog::backdrop{background:#071511a8}
+:host-context(.dark-mode) .receipt-dialog{background:#182523;color:#edf4f1}
+.receipt-paper{overflow-wrap:anywhere}
+.receipt-attribution a{color:inherit;text-decoration:underline}
+button{cursor:pointer}
+.view-receipt-button{margin:4px 0 16px}
+@media(max-width:600px){
+ .receipt-dialog{padding:14px}
+ .receipt-dialog-header{flex-wrap:wrap}
+ .receipt-header-actions{width:100%;justify-content:space-between}
+ .receipt-paper{padding:16px}
+ .receipt-pair,.receipt-total{gap:10px;flex-wrap:wrap}
+}

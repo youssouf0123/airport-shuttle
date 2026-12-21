@@ -24,8 +24,10 @@ public class FleetCare {
     public record Expiry(LocalDate expires){}
     private static final String DOCUMENTS="""
         SELECT 'VEHICLE' kind,d.id,CONCAT_WS(' · ',v.display_label,v.license_plate) label,
-            d.description title,d.expires_on expires,d.vehicle_id ownerId
+            IF(d.is_insurance,'Insurance',d.description) title,d.expires_on expires,d.vehicle_id ownerId
         FROM vehicle_documents d JOIN vehicles v ON v.id=d.vehicle_id AND v.active=true
+        WHERE NOT d.is_insurance OR NOT EXISTS(SELECT 1 FROM vehicle_documents n
+            WHERE n.vehicle_id=d.vehicle_id AND n.is_insurance AND n.id>d.id)
         UNION ALL
         SELECT 'LICENSE',l.driver_id,u.name,'',l.expires_on,l.driver_id
         FROM driver_documents l JOIN users u ON u.id=l.driver_id AND u.active=true
@@ -69,6 +71,9 @@ public class FleetCare {
     @PutMapping("/documents/{kind}/{id}")
     public void expiry(HttpServletRequest r,@PathVariable String kind,@PathVariable long id,@RequestBody Expiry input){
         role(user(r),"DISPATCHER");
+        if(input.expires()==null && ("LICENSE".equals(kind) || ("VEHICLE".equals(kind) &&
+            Boolean.TRUE.equals(db.queryForObject("SELECT EXISTS(SELECT 1 FROM vehicle_documents WHERE id=? AND is_insurance)",Boolean.class,id)))))
+            throw error(400,"License and insurance expiration dates cannot be cleared.");
         String table=switch(kind){
             case "LICENSE" -> "driver_documents SET expires_on=? WHERE driver_id=?";
             case "VEHICLE" -> "vehicle_documents SET expires_on=? WHERE id=?";

@@ -285,7 +285,7 @@ public class Auth {
 								&& !"1".equals(request.getHeader("X-Shuttle-Request")))
 							throw error(403, "Request verification failed.");
 						if (!Set.of("/api/auth/login", "/api/auth/register", "/api/auth/verify-email",
-								"/api/auth/password-reset/request", "/api/auth/password-reset/complete", "/api/health")
+								"/api/auth/password-reset/request", "/api/auth/password-reset/complete", "/api/health", "/api/safety/track", "/api/safety/track/photo")
 								.contains(request.getRequestURI())) {
 							User current = user(request);
                             DispatchControl.check(request,db,current);

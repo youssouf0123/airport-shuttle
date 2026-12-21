@@ -1,3 +1,4 @@
+import { SafetyContacts } from './safety';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -57,7 +58,7 @@ const supportStyles = `
 
 @Component({
   standalone: true,
-  imports: [CommonModule, FormsModule, IonIcon, TranslatePipe],
+  imports: [SafetyContacts,CommonModule, FormsModule, IonIcon, TranslatePipe],
   styles: [supportStyles],
   template: `
     <section class="support-page">
@@ -79,6 +80,7 @@ const supportStyles = `
           <ion-button class="payment-save" (click)="savePreference()" [disabled]="loading() || api.busy() || !provider">{{'savePaymentPreference'|tr}}</ion-button>
         </div>
       </details>
+      <safety-contacts/>
     </section>`
 })
 export class SettingsPage implements OnInit {

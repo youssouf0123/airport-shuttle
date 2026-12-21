@@ -17,6 +17,10 @@ import {Router} from '@angular/router';
  button[aria-pressed=true].pause{background:#935515}
  button[aria-pressed=true].off{background:#495668}
  button:disabled{opacity:.65}
+ .expiry{display:grid;gap:4px;flex:1 0 100%;padding:12px;border-radius:12px;font-size:14px;line-height:1.45;color:#714600;background:#fff3cf}
+ .expiry.blocked{background:#ffe7ec;color:#8e1433}
+ :host-context(.dark-mode) .expiry{background:#392d18;color:#ffe49e}
+ :host-context(.dark-mode) .expiry.blocked{background:#40232d;color:#ffbfcd}
  .share{display:flex;align-items:center;gap:8px;margin-left:auto;color:var(--ink);font-size:14px}
  .share:before{content:'';width:10px;height:10px;border-radius:50%;background:#19ae76}
  .confirm-dialog button.primary{background:#08725d;color:white;padding:10px 16px}
@@ -24,9 +28,15 @@ import {Router} from '@angular/router';
  @media(max-width:640px){.choices{width:100%}.choices button{flex:1;padding:6px 3px}.share{width:100%}}
  `],template:`
  <section>
+  <div class="expiry" *ngFor="let w of gps.warnings()" [class.blocked]="w.expired" role="status">
+    <strong>{{w.license?(fr?'Permis de conduire':'Driver license'):(fr?'Assurance du véhicule':'Vehicle insurance')}} ·
+     {{w.expired?(fr?'Expiré le':'Expired'):(fr?'Expire le':'Expires')}} {{w.date}}</strong>
+    <span *ngIf="w.expired">{{fr?'Nouvelles courses bloquées.':'New rides blocked.'}}</span>
+    <span>{{w.license?(fr?'Contactez la répartition pour renouveler votre permis.':'Contact dispatch to update your license.'):(fr?'Contactez la répartition pour renouveler l’assurance ou changer de véhicule.':'Contact dispatch to renew insurance or switch vehicles.')}}</span>
+  </div>
   <strong>{{fr?'Disponibilité':'Availability'}}</strong>
   <div class="choices">
-   <button *ngFor="let d of options" [disabled]="gps.busy()||!gps.status()||(gps.activeRide()&&d!=='ONLINE')" [attr.aria-pressed]="gps.status()===d"
+   <button *ngFor="let d of options" [disabled]="gps.busy()||!gps.status()||(d==='ONLINE'&&gps.restricted()&&!gps.documents()?.onRoute)||(gps.activeRide()&&d!=='ONLINE')" [attr.aria-pressed]="gps.status()===d"
     [class.pause]="d==='BREAK'" [class.off]="d==='OFFLINE'" (click)="gps.change(d)">{{labels[d][fr?1:0]}}</button>
   </div>
   <strong class="share" *ngIf="gps.fix()">{{fr?'Partage de position actif':'Location sharing active'}}</strong>

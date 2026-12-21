@@ -2,18 +2,18 @@ import { Location as AppLocation } from '@angular/common';
 import { Subject } from 'rxjs';
 import { untracked, Injectable, InjectionToken, inject, signal, effect } from '@angular/core';
 export const ROLE = new InjectionToken<string>('role');
-export interface User { onDuty?:number; dispatchAccess?:string; id:number;name:string;email:string;phone:string|null;address?:string|null;role:string;vehicle:string;vehicleId:number|null;vehicleLabel:string|null;active:boolean;averageRating:number|null;ratingCount:number;seats:number;luggageCapacity:number;hasLicenseDocument?:boolean;licenseFileName?:string|null;licenseContentType?:string|null }
-export interface Vehicle { id:number;year:number;make:string;model:string;color:string;doors:string;seatbelts:number;wheelchairRamp:boolean;licensePlate:string|null;vin:string|null;engineType:string|null;mileage:number|null;active:boolean;driverId:number|null;driverName:string|null;driverPhone:string|null;driverEmail?:string|null }
+export interface User { licenseExpires?:string; onDuty?:number; dispatchAccess?:string; id:number;name:string;email:string;phone:string|null;address?:string|null;role:string;vehicle:string;vehicleId:number|null;vehicleLabel:string|null;active:boolean;averageRating:number|null;ratingCount:number;seats:number;luggageCapacity:number;hasLicenseDocument?:boolean;licenseFileName?:string|null;licenseContentType?:string|null }
+export interface Vehicle { insuranceExpires?:string; id:number;year:number;make:string;model:string;color:string;doors:string;seatbelts:number;wheelchairRamp:boolean;licensePlate:string|null;vin:string|null;engineType:string|null;mileage:number|null;active:boolean;driverId:number|null;driverName:string|null;driverPhone:string|null;driverEmail?:string|null }
 export interface VehicleReference { years:number[];makes:string[];models:string[];engineTypes:string[] }
 export interface Location {id:number;name:string;detail:string;lat:number;lng:number;airport:boolean}
 export interface PlaceSuggestion {name:string;detail:string;lat:number;lng:number;airport:boolean}
-export interface Trip {id:number;passengerId:number;passengerName:string;driverId:number|null;sharedGroupId:number|null;driverName:string|null;vehicle:string|null;pickup:Location;destination:Location;via:Location|null;viaCompleted:boolean;flight:string;pickupAt:string;passengers:number;bags:number;notes:string;dispatchNotes:string;status:string;rideType:string;fareCents:number;distanceKm:number|null;fareRateCentsPerKm:number;usdToXof:number;fareXof:number;balanceXof?:number|null;version:number;driverLat:number|null;driverLng:number|null;locationAt:string|null;etaMinutes:number|null;arrivedAt:string|null;waitSeconds:number|null;cancellationReason:string|null;passengerPhone:string|null;driverPhone:string|null;driverEmail:string|null;createdAt:string;updatedAt:string}
+export interface Trip {offerUntil?:string|null;offerFailures:number;id:number;passengerId:number;passengerName:string;driverId:number|null;sharedGroupId:number|null;driverName:string|null;vehicle:string|null;pickup:Location;destination:Location;via:Location|null;viaCompleted:boolean;flight:string;pickupAt:string;passengers:number;bags:number;notes:string;dispatchNotes:string;status:string;rideType:string;fareCents:number;distanceKm:number|null;fareRateCentsPerKm:number;fareDiscountPercent:number;usdToXof:number;fareXof:number;balanceXof?:number|null;version:number;driverLat:number|null;driverLng:number|null;locationAt:string|null;etaMinutes:number|null;arrivedAt:string|null;waitSeconds:number|null;cancellationReason:string|null;passengerPhone:string|null;driverPhone:string|null;driverEmail:string|null;createdAt:string;updatedAt:string}
 export interface AssignmentOption {driverId:number;driverName:string;vehicle:string|null;available:boolean;capacityAvailable:boolean;vehicleCapacity:number;passengersNeeded:number;conflictCount:number;nextConflictAt:string|null}
 export interface Notice {id:number;tripId:number;message:string;createdAt:string;readAt:string|null}
 export interface TripEvent {id:number;status:string;detail:string;createdAt:string;actor:string}
 export interface HistoryTrip {trip:Trip;passengerEmail:string;passengerPhone:string|null;passengerAddress?:string|null;driverEmail:string|null;driverPhone:string|null;driverAddress:string|null;ratingScore:number|null;ratingComment:string|null}
 export interface HistoryPage {content:HistoryTrip[];page:number;size:number;totalElements:number;totalPages:number}
-export interface DispatcherQueuePage {content:Trip[];page:number;size:number;totalElements:number;totalPages:number;pendingCount:number;activeCount:number;completedTodayCount:number;attentionReasons?:Record<number,string>}
+export interface DispatcherQueuePage {documentAlerts:{kind:string;label:string;expires:string}[];autoAssign:boolean;assignmentNotices:{escalation:number;id:number;tripId:number;message:string}[];content:Trip[];page:number;size:number;totalElements:number;totalPages:number;pendingCount:number;activeCount:number;completedTodayCount:number;attentionReasons?:Record<number,string>}
 export const isActive=(t:Trip)=>!['COMPLETED','CANCELLED'].includes(t.status);
 export const statusLabel=(s:string)=>({REQUESTED:'Awaiting dispatch',ASSIGNED:'Awaiting driver',ACCEPTED:'Driver confirmed',EN_ROUTE:'On the way',ARRIVING:'Arriving',BOARDING:'Boarding',IN_TRANSIT:'On board',COMPLETED:'Completed',CANCELLED:'Cancelled'}[s]||s);
 export class ApiError extends Error {constructor(message:string,public status:number){super(message)}}
@@ -99,7 +99,9 @@ export class Api {
  loadAvatar(user:User|null){this.setAvatar(user?localStorage.getItem(this.avatarKey(user)):null)}
  saveAvatar(dataUrl:string){const user=this.user();if(!user)return;localStorage.setItem(this.avatarKey(user),dataUrl);this.setAvatar(dataUrl)}
  removeAvatar(){const user=this.user();if(!user)return;localStorage.removeItem(this.avatarKey(user));this.setAvatar(null)}
+ safetyUpdate=signal(0);
  async refresh(background=false){
+  this.safetyUpdate.update(n=>n+1);
   const session=this.session;
   if(!this.user())return;if(this.refreshing){this.forceQueued ||= !background;this.refreshQueued=true;return}this.refreshing=true;
   try{

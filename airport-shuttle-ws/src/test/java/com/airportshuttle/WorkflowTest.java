@@ -22,6 +22,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Transactional
 class WorkflowTest {
+    @org.springframework.test.context.bean.override.mockito.MockitoBean HostedPayments gateway;
 	@Autowired
 	MockMvc mvc;
 	@Autowired
@@ -75,10 +76,227 @@ class WorkflowTest {
 	}
 
 	Map<String, Object> booking() {
-		return new HashMap<>(Map.of("pickupId", 4, "destinationId", 1, "flight", "DL 204", "pickupAt",
+		return new HashMap<>(Map.of("paymentMethod","CASH","pickupId", 4, "destinationId", 1, "flight", "DL 204", "pickupAt",
 				Instant.now().plusSeconds(3600).toString(), "passengers", 2, "bags", 2, "notes", "Two blue suitcases",
 				"requestKey", UUID.randomUUID().toString()));
 	}
+
+	@Test
+	void immediatePickupUsesServerTimeAndReplaysSafely() throws Exception {
+		var b = booking();
+		b.remove("pickupAt");
+		call("POST", "/api/trips", passenger, b, 400);
+		b.put("pickupNow", true);
+		Instant before = Instant.now().minusSeconds(1);
+		var trip = call("POST", "/api/trips", passenger, b, 200);
+		assertThat(Instant.parse(trip.get("pickupAt").asText())).isBetween(before, Instant.now().plusSeconds(1));
+		assertThat(call("POST", "/api/trips", passenger, b, 200).get("id")).isEqualTo(trip.get("id"));
+		b.put("pickupAt", Instant.now().plusSeconds(3600).toString());
+		call("POST", "/api/trips", passenger, b, 400);
+	}
+
+    @Autowired AutoDispatch automation;
+
+    @Test
+    void automaticAssignmentUsesNearestAndSkipsDeclines() throws Exception {
+        long other=call("GET","/api/auth/me",driver2,null,200).get("id").asLong();
+        db.update("UPDATE users u JOIN locations l ON l.id=4 SET u.map_lat=l.lat,u.map_lng=l.lng WHERE u.id=?",driverId);
+        long id=book().get("id").asLong();
+        String path="/api/trips/"+id;
+        String setting="/api/trips/auto-assign";
+        call("PUT",setting,passenger,Map.of("enabled",true),403);
+        call("PUT",setting,driver,Map.of("enabled",true),403);
+        automation.sweep();
+        assertThat(call("GET",path,dispatch,null,200).get("driverId").isNull()).isTrue();
+        call("PUT",setting,dispatch,Map.of("enabled",true),200);
+        automation.sweep();
+        automation.sweep();
+        var assigned=call("GET",path,dispatch,null,200);
+        assertThat(assigned.get("driverId").asLong()).isEqualTo(driverId);
+        assertThat(assigned.get("version").asInt()).isEqualTo(1);
+        var queue=call("GET","/api/trips/queue",dispatch,null,200);
+        assertThat(queue.get("autoAssign").asBoolean()).isTrue();
+        assertThat(queue.get("assignmentNotices").get(0).get("tripId").asLong()).isEqualTo(id);
+        assertThat(call("GET",path+"/events",dispatch,null,200).toString()).contains("Auto-dispatch");
+        call("PUT",setting,dispatch,Map.of("enabled",false),200);
+        state(assigned,"REQUESTED");
+        automation.sweep();
+        assertThat(call("GET",path,dispatch,null,200).get("driverId").asLong()).isEqualTo(other);
+    }
+
+    @Test
+    void routeEditDoesNotTriggerEarlyDispatch() throws Exception {
+        long id=book().get("id").asLong();
+        String path="/api/trips/"+id;
+        call("PUT",path+"/route",dispatch,Map.of("pickupId",5,"destinationId",2,"notes","New pickup","version",0),200);
+        db.update("UPDATE trips SET created_at=NOW()-INTERVAL 4 MINUTE WHERE id=?",id);
+        automation.sweep();
+        assertThat(call("GET",path,dispatch,null,200).get("driverId").isNull()).isTrue();
+    }
+
+    @Test
+    void delayedDispatchRetriesWithFreshGpsAndRespectsConflicts() throws Exception {
+        long id=book().get("id").asLong();
+        String path="/api/trips/"+id;
+        db.update("UPDATE trips SET created_at=NOW()-INTERVAL 5 MINUTE WHERE id=?",id);
+        db.update("UPDATE users SET map_at=NOW()-INTERVAL 3 MINUTE WHERE role='DRIVER'");
+        automation.sweep();
+        assertThat(call("GET",path,dispatch,null,200).get("driverId").isNull()).isTrue();
+        db.update("UPDATE users SET map_at=NOW() WHERE id=?",driverId);
+        var manual=assign(book());
+        automation.sweep();
+        assertThat(call("GET",path,dispatch,null,200).get("driverId").isNull()).isTrue();
+        state(manual,"REQUESTED");
+        automation.sweep();
+        assertThat(call("GET",path,dispatch,null,200).get("driverId").asLong()).isEqualTo(driverId);
+    }
+
+    private void expireOffers(){
+        db.update("UPDATE trips SET offer_until=NOW()-INTERVAL 1 SECOND WHERE status='ASSIGNED'");
+        automation.rotate();
+    }
+
+    @Test
+    void rotatesUntilAcceptedAndEscalatesOnce() throws Exception {
+        long other=call("GET","/api/auth/me",driver2,null,200).path("id").asLong();
+        var trip=assign(book());
+        String path="/api/trips/"+trip.get("id");
+        assertThat(Instant.parse(trip.path("offerUntil").asText())).isBetween(Instant.now().plusSeconds(55),Instant.now().plusSeconds(61));
+        automation.rotate();
+        assertThat(call("GET",path,dispatch,null,200).path("driverId").asLong()).isEqualTo(driverId);
+        for(long expected:List.of(other,driverId,other)){
+            expireOffers();
+            assertThat(call("GET",path,dispatch,null,200).path("driverId").asLong()).isEqualTo(expected);
+        }
+        var queue=call("GET","/api/trips/queue?status=attention",dispatch,null,200);
+        assertThat(queue.path("assignmentNotices").get(0).path("escalation").asInt()).isOne();
+        assertThat(queue.path("content").get(0).path("offerFailures").asInt()).isEqualTo(3);
+        call("PUT",path+"/status",driver,Map.of("status","ACCEPTED","version",1),404);
+        var accepted=call("PUT",path+"/status",driver2,Map.of("status","ACCEPTED","version",4),200);
+        assertThat(accepted.path("offerUntil").isNull()).isTrue();
+        expireOffers();
+        assertThat(call("GET",path,dispatch,null,200).path("status").asText()).isEqualTo("ACCEPTED");
+        assertThat(call("GET",path+"/events",dispatch,null,200).toString()).contains("OFFER_TIMEOUT");
+    }
+
+    @Test
+    void soleDriverKeepsOfferAndUnavailableReturnsToQueue() throws Exception {
+        db.update("UPDATE users SET duty='OFFLINE' WHERE role='DRIVER' AND id<>?",driverId);
+        var trip=assign(book());
+        String path="/api/trips/"+trip.get("id");
+        expireOffers();
+        automation.rotate();
+        var waiting=call("GET",path,dispatch,null,200);
+        assertThat(waiting.path("driverId").asLong()).isEqualTo(driverId);
+        assertThat(waiting.path("version").asInt()).isOne();
+        assertThat(waiting.path("offerFailures").asInt()).isOne();
+        db.update("UPDATE users SET duty='OFFLINE' WHERE id=?",driverId);
+        automation.rotate();
+        assertThat(call("GET",path,dispatch,null,200).path("status").asText()).isEqualTo("REQUESTED");
+        db.update("UPDATE users SET duty='ONLINE' WHERE role='DRIVER' AND id<>?",driverId);
+        automation.sweep();
+        assertThat(call("GET",path,dispatch,null,200).path("status").asText()).isEqualTo("ASSIGNED");
+    }
+
+    @Test
+    void lateAcceptCannotBeatRotation() throws Exception {
+        var trip=assign(book());
+        db.update("UPDATE trips SET offer_until=NOW()-INTERVAL 1 SECOND");
+        call("PUT","/api/trips/"+trip.get("id")+"/status",driver,Map.of("status","ACCEPTED","version",1),404);
+    }
+
+    @Test
+    void sharedRotationPreservesItineraryAndAcceptedRiders() throws Exception {
+        var b=booking();
+        b.put("rideType","SHARED");
+        long first=call("POST","/api/trips",passenger,b,200).path("id").asLong();
+        b.put("requestKey",UUID.randomUUID().toString());
+        long second=call("POST","/api/trips",passenger,b,200).path("id").asLong();
+        call("POST","/api/shared-rides",dispatch,Map.of("driverId",driverId,"tripIds",List.of(first,second)),200);
+        expireOffers();
+        assertThat(call("GET","/api/trips/"+first+"/shared-itinerary",driver2,null,200).size()).isEqualTo(4);
+        call("PUT","/api/trips/"+first+"/status",driver2,Map.of("status","ACCEPTED","version",2),200);
+        expireOffers();
+        assertThat(call("GET","/api/trips/"+first,driver2,null,200).path("status").asText()).isEqualTo("ACCEPTED");
+        assertThat(call("GET","/api/trips/"+second,driver,null,200).path("sharedGroupId").isNull()).isTrue();
+    }
+
+    @Test
+    void rideSharingIsScopedRevocableAndExpires() throws Exception {
+        var offer=assign(book());
+        String path="/api/safety/rides/"+offer.get("id")+"/link";
+        call("POST",path,passenger,null,404);
+        var accepted=state(offer,"ACCEPTED");
+        call("POST",path,driver2,null,404);
+        call("POST",path,dispatch,null,403);
+        var url=call("POST",path,passenger,null,200).get("url").asText();
+        var token=Map.of("token",url.split("#track=")[1]);
+        var snapshot=call("POST","/api/safety/track",driver2,token,200);
+        assertThat(snapshot.path("driver").asText()).isEqualTo(accepted.path("driverName").asText());
+        assertThat(snapshot.path("lat").asDouble()).isEqualTo(12.1);
+        assertThat(snapshot.toString()).doesNotContain("passengerId","phone","notes","email","fare");
+        call("DELETE",path,passenger,null,200);
+        call("POST","/api/safety/track",driver2,token,404);
+        var next=call("POST",path,passenger,null,200).get("url").asText();
+        state(accepted,"REQUESTED");
+        call("POST","/api/safety/track",passenger,Map.of("token",next.split("#track=")[1]),404);
+    }
+
+    @Test
+    void emergencyContactsAndIncidentsStaySeparate() throws Exception {
+        var contact=Map.of("name","Test","phone","+22370000000","relationship","Sibling","whatsapp",false);
+        call("PUT","/api/safety/contacts",passenger,Map.of("contacts",List.of(contact),"autoShare",false),200);
+        assertThat(call("GET","/api/safety/contacts",driver,null,200).path("contacts").size()).isZero();
+        var ride=state(assign(book()),"ACCEPTED");
+        String path="/api/safety/rides/"+ride.get("id")+"/sos";
+        var request=Map.of("requestId",UUID.randomUUID());
+        call("POST",path,driver2,request,404);
+        var alert=call("POST",path,passenger,request,200);
+        assertThat(alert.path("messages").size()).isZero();
+        assertThat(alert.path("contacts").asInt()).isOne();
+        call("POST",path,passenger,request,200);
+        call("POST",path,driver,Map.of("requestId",UUID.randomUUID()),200);
+        String incidents="/api/safety/incidents";
+        call("GET",incidents,passenger,null,403);
+        var list=call("GET",incidents,dispatch,null,200);
+        assertThat(list.size()).isEqualTo(2);
+        assertThat(list.get(0).path("liveLat").asDouble()).isEqualTo(12.1);
+        String event=incidents+"/"+alert.path("incident").path("id");
+        call("PUT",event+"/resolve",dispatch,null,409);
+        call("PUT",event+"/acknowledge",dispatch,null,200);
+        call("PUT",event+"/resolve",dispatch,null,200);
+        assertThat(call("GET",incidents,dispatch,null,200).size()).isOne();
+    }
+
+    @Autowired TripUpdates updates;
+
+    @Test
+    void consentQueuesAutomaticSharingAndSosWithoutContactingAProvider() throws Exception {
+        // This queue writer is not a scheduled bean. Fixture rows roll back with the test.
+        var outbox=new TextMessageService(db){
+            @Override public boolean configured(){return true;}
+            @Override boolean whatsappConfigured(){return true;}
+        };
+        var service=new RideSafety(db,outbox,updates,"https://passenger.example.invalid");
+        var trip=state(assign(book()),"ACCEPTED");
+        long id=trip.path("id").asLong();
+        long owner=trip.path("passengerId").asLong();
+        var req=new org.springframework.mock.web.MockHttpServletRequest();
+        req.getSession().setAttribute("user",new Auth.User(owner,"Rider","","","PASSENGER","",0,0,null));
+        var contacts=List.of(new RideSafety.Contact("Sibling","+22370000000","Family",true),
+                             new RideSafety.Contact("Friend","+22370000001","Friend",false));
+        service.save(req,new RideSafety.Preferences(contacts,true));
+        service.accepted(id);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM sms_outbox WHERE trip_id=? AND safety_link IS NOT NULL AND incident_id IS NULL",Integer.class,id)).isEqualTo(3);
+        var input=new RideSafety.Emergency(UUID.randomUUID());
+        service.alert(id,input,req);
+        service.alert(id,input,req);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM sms_outbox WHERE trip_id=? AND incident_id IS NOT NULL",Integer.class,id)).isEqualTo(3);
+        var message=db.queryForObject("SELECT message FROM sms_outbox WHERE trip_id=? AND incident_id IS NOT NULL AND channel='WHATSAPP'",String.class,id);
+        assertThat(message).contains("SOS","https://passenger.example.invalid/#track=","12.1");
+        service.save(req,new RideSafety.Preferences(List.of(),false));
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM ride_links WHERE trip_id=? AND revoked_at IS NULL",Integer.class,id)).isZero();
+    }
 
 	@Test
 	void onlyDispatchCanReadMetrics() throws Exception {
@@ -138,6 +356,9 @@ class WorkflowTest {
 	}
 
 	JsonNode state(JsonNode trip, String state) throws Exception {
+        if("IN_TRANSIT".equals(state)&&trip.path("cashDueXof").asLong()>0)
+            trip=call("POST","/api/trips/"+trip.get("id")+"/cash",driver,Map.of("version",trip.get("version").asInt(),
+                "amountXof",trip.get("cashDueXof").asLong(),"requestId",UUID.randomUUID()),200);
 		return call("PUT", "/api/trips/" + trip.get("id").asLong() + "/status", driver,
 				Map.of("status", state, "version", trip.get("version").asInt()), 200);
 	}
@@ -152,9 +373,14 @@ class WorkflowTest {
         assertThat(completed.get("status").asText()).isEqualTo("COMPLETED");
         for(String field:List.of("driverLat","driverLng","locationAt","etaMinutes"))
             assertThat(completed.path(field).isNull()).isTrue();
-		mvc.perform(get("/api/trips/" + id + "/receipt").cookie(passenger)).andExpect(status().isOk())
-				.andExpect(content().string(org.hamcrest.Matchers.containsString("No confirmed payment recorded")));
-		assertThat(call("GET", "/api/trips/" + id + "/events", dispatch, null, 200).size()).isEqualTo(8);
+		String receiptPath = "/api/trips/" + id + "/receipt";
+		var pdf = mvc.perform(get(receiptPath).cookie(passenger)).andExpect(status().isOk())
+				.andExpect(content().string(org.hamcrest.Matchers.containsString("Confirmed payments")))
+				.andReturn().getResponse().getContentAsByteArray();
+		mvc.perform(get(receiptPath).cookie(dispatch)).andExpect(status().isOk())
+				.andExpect(content().contentType("application/pdf")).andExpect(content().bytes(pdf));
+		call("GET",receiptPath,driver,null,403);
+		assertThat(call("GET", "/api/trips/" + id + "/events", dispatch, null, 200).size()).isEqualTo(9);
 	}
 
 	@Test
@@ -291,6 +517,7 @@ class WorkflowTest {
 		JsonNode t = book();
 		long id = t.get("id").asLong();
 		call("GET", "/api/trips/" + id + "/receipt", passenger, null, 409);
+        call("GET", "/api/trips/" + id + "/receipt", dispatch, null, 409);
 		call("PUT", "/api/trips/" + id + "/status", passenger, Map.of("status", "CANCELLED", "version", 0), 200);
 		call("PUT", "/api/trips/" + id + "/assignment", dispatch, Map.of("driverId", driverId, "version", 1), 409);
 	}
@@ -713,6 +940,62 @@ class WorkflowTest {
 				.isEqualTo(2);
 	}
 
+    private void uploadExpiry(String path,String date,int status,boolean insurance) throws Exception {
+        var req=multipart(path).file(new org.springframework.mock.web.MockMultipartFile("file","test.pdf","application/pdf","%PDF-test".getBytes()));
+        req.cookie(dispatch).header("X-Shuttle-Request","1");
+        if(date!=null)req.param("expires",date);
+        if(insurance)req.param("insurance","true").param("description","Policy").param("requestId",UUID.randomUUID().toString());
+        mvc.perform(req).andExpect(status().is(status));
+    }
+
+    @Test
+    void expiredDocumentsBlockWorkUntilRenewal() throws Exception {
+        String license="/api/drivers/"+driverId+"/license";
+        long vehicle=db.queryForObject("SELECT vehicle_id FROM users WHERE id=?",Long.class,driverId);
+        String policy="/api/vehicles/"+vehicle+"/documents";
+        String assignVehicle="/api/vehicles/"+vehicle+"/assignDriver/"+driverId;
+        String past="2020-01-01", future="2099-01-01";
+        uploadExpiry(policy,null,400,true);
+        uploadExpiry(policy,past,200,true);
+        call("POST",assignVehicle,dispatch,null,409);
+        var presence=call("GET","/api/availability",driver,null,200);
+        assertThat(presence.path("insuranceExpires").asText()).isEqualTo(past);
+        var online=Map.of("status","ONLINE","position",Map.of("lat",12.5,"lng",-8.0));
+        call("PUT","/api/availability",driver,online,409);
+        db.update("UPDATE users SET duty='OFFLINE' WHERE role='DRIVER' AND id<>?",driverId);
+        var ride=book();
+        String path="/api/trips/"+ride.get("id");
+        var body=Map.of("driverId",driverId,"version",0);
+        call("PUT",path+"/assignment",dispatch,body,409);
+        call("PUT","/api/trips/auto-assign",dispatch,Map.of("enabled",true),200);
+        automation.sweep();
+        assertThat(call("GET",path,dispatch,null,200).path("driverId").isNull()).isTrue();
+        uploadExpiry(policy,future,200,true);
+        assertThat(call("GET","/api/fleet-care/summary",dispatch,null,200).path("documents").asInt()).isZero();
+        uploadExpiry(license,null,400,false);
+        uploadExpiry(license,past,200,false);
+        call("PUT",path+"/assignment",dispatch,body,409);
+        assertThat(call("GET","/api/trips/queue",dispatch,null,200).path("documentAlerts").toString()).contains("LICENSE");
+        assertThat(call("GET",path+"/assignment-options",dispatch,null,200).size()).isZero();
+        call("PUT","/api/fleet-care/documents/LICENSE/"+driverId,dispatch,Map.of(),400);
+        uploadExpiry(license,future,200,false);
+        call("PUT","/api/availability",driver,online,200);
+        var assigned=assign(ride);
+        uploadExpiry(license,past,200,false);
+        call("PUT",path+"/status",driver,Map.of("status","ACCEPTED","version",1),409);
+        state(assigned,"REQUESTED");
+    }
+
+    @Test
+    void insuranceMustCoverTheScheduledPickup() throws Exception {
+        long vehicle=db.queryForObject("SELECT vehicle_id FROM users WHERE id=?",Long.class,driverId);
+        uploadExpiry("/api/vehicles/"+vehicle+"/documents",java.time.LocalDate.now(ReportDates.ZONE).toString(),200,true);
+        var b=booking();
+        b.put("pickupAt",Instant.now().plusSeconds(172800).toString());
+        var ride=call("POST","/api/trips",passenger,b,200);
+        call("PUT","/api/trips/"+ride.get("id")+"/assignment",dispatch,Map.of("driverId",driverId,"version",0),409);
+    }
+
 	@Test
 	void expiryDatesAreScopedByDocumentType() throws Exception {
 		db.update(
@@ -732,4 +1015,69 @@ class WorkflowTest {
 		call("PUT", "/api/fleet-care/documents/VEHICLE/" + doc, dispatch, Map.of("expires", "2099-01-01"), 200);
 		assertThat(call("GET", "/api/fleet-care/summary", dispatch, null, 200).path("documents").asInt()).isOne();
 	}
+
+    @Test
+    void cashMustBeConfirmedByAssignedDriverBeforeDeparture() throws Exception {
+        var b=booking();
+        b.remove("paymentMethod");
+        call("POST","/api/trips",passenger,b,400);
+        b.put("paymentMethod","ORANGE_MONEY");
+        call("POST","/api/trips",passenger,b,409);
+        var t=assign(book());
+        String path="/api/trips/"+t.path("id").asLong();
+        for(String status:List.of("ACCEPTED","EN_ROUTE","ARRIVING")) t=state(t,status);
+        var receipt=new HashMap<String,Object>();
+        receipt.put("requestId",UUID.randomUUID());
+        receipt.put("amountXof",t.path("fareXof").asLong());
+        receipt.put("version",t.path("version").asInt());
+        call("POST",path+"/cash",driver,receipt,409);
+        t=state(t,"BOARDING");
+        receipt.put("version",t.path("version").asInt());
+        call("PUT",path+"/status",driver,Map.of("version",t.path("version").asInt(),"status","IN_TRANSIT"),409);
+        call("POST",path+"/cash",driver2,receipt,404);
+        call("POST",path+"/cash",passenger,receipt,403);
+        receipt.put("amountXof",t.path("fareXof").asLong()+1);
+        call("POST",path+"/cash",driver,receipt,409);
+        receipt.put("amountXof",t.path("fareXof").asLong());
+        var paid=call("POST",path+"/cash",driver,receipt,200);
+        call("POST",path+"/cash",driver,receipt,200);
+        receipt.put("requestId",UUID.randomUUID());
+        call("POST",path+"/cash",driver,receipt,409);
+        assertThat(paid.path("cashDueXof").asLong(-1)).isZero();
+        assertThat(call("GET",path+"/transactions",passenger,null,200).size()).isOne();
+        assertThat(call("PUT",path+"/status",driver,Map.of("version",paid.path("version").asInt(),"status","IN_TRANSIT"),200).path("status").asText()).isEqualTo("IN_TRANSIT");
+    }
+
+    @Test
+    void hostedPaymentCreatesRideOnlyOnceAfterProviderConfirmation() throws Exception {
+        var b=booking();
+        b.put("paymentMethod","WAVE");
+        long amount=call("GET","/api/fares/quote?pickupId=4&destinationId=1&rideType=REGULAR",passenger,null,200).path("xofAmount").asLong();
+        var order=Map.of("series",Map.of("kind","SINGLE","frequency","NONE","bookings",List.of(b)),"amountXof",amount);
+        call("POST","/api/payment/checkouts",passenger,order,409);
+        org.mockito.Mockito.when(gateway.methods()).thenReturn(List.of("WAVE"));
+        org.mockito.Mockito.when(gateway.create(org.mockito.ArgumentMatchers.eq("WAVE"),org.mockito.ArgumentMatchers.anyString(),
+            org.mockito.ArgumentMatchers.eq(amount))).thenReturn(new HostedPayments.Session("wave_token","https://pay.wave.com/c/test"));
+        var session=call("POST","/api/payment/checkouts",passenger,order,200);
+        assertThat(call("POST","/api/payment/checkouts",passenger,order,200)).isEqualTo(session);
+        var id=session.path("id").asText();
+        var path="/api/payment/checkouts/"+id+"/verify";
+        org.mockito.Mockito.when(gateway.verify("WAVE",id,"wave_token",amount)).thenReturn(HostedPayments.Result.PENDING,HostedPayments.Result.PAID);
+        call("POST",path,driver,null,403);
+        assertThat(call("POST",path,passenger,null,200).path("state").asText()).isEqualTo("PENDING");
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM trips",Long.class)).isZero();
+        db.update("UPDATE ride_checkouts SET checked_at=NULL WHERE id=?",id);
+        var complete=call("POST",path,passenger,null,200);
+        assertThat(complete.path("state").asText()).isEqualTo("PAID");
+        assertThat(call("POST",path,passenger,null,200)).isEqualTo(complete);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM trips",Long.class)).isOne();
+        var ride=call("GET","/api/trips/"+complete.path("tripId").asLong(),passenger,null,200);
+        assertThat(ride.path("balanceXof").asLong(-1)).isZero();
+        var t=assign(ride);
+        for(String status:List.of("ACCEPTED","EN_ROUTE","ARRIVING","BOARDING","IN_TRANSIT")){
+            t=state(t,status);
+            assertThat(t.path("cashDueXof").isNull()).isTrue();
+            assertThat(t.path("paymentMethod").isNull()).isTrue();
+        }
+    }
 }

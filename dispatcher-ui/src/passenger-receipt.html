@@ -1,0 +1,34 @@
+<button class="view-receipt-button" type="button" (click)="open(dialog)">
+ {{'viewReceipt'|tr}} <ion-icon name="receipt-outline" aria-hidden="true"/>
+</button>
+<dialog #dialog class="receipt-dialog" aria-labelledby="receipt-title" (click)="$event.target===dialog && dialog.close()">
+ <header class="receipt-dialog-header">
+  <div><span class="eyebrow">AS-{{trip.id.toString().padStart(4,'0')}}</span><h2 id="receipt-title">{{'receipt'|tr}}</h2></div>
+  <div class="receipt-header-actions">
+   <button type="button" class="receipt-download" (click)="download(trip)" [disabled]="downloading">
+    <ion-icon name="download-outline" aria-hidden="true"/>{{downloading ? ('downloading'|tr) : ('downloadReceipt'|tr)}}
+   </button>
+   <button class="icon-button" type="button" [attr.aria-label]="fr?'Fermer le reçu':'Close receipt'" (click)="dialog.close()"><ion-icon name="close-outline"/></button>
+  </div>
+ </header>
+ <p *ngIf="error" role="alert">{{error}}</p>
+ <p *ngIf="!receipt && !error" role="status">{{fr?'Chargement…':'Loading…'}}</p>
+ <div class="receipt-paper" *ngIf="receipt">
+    <div class="receipt-brand"><span class="brand-symbol"><ion-icon name="airplane-outline"/></span><div><strong>Airport Shuttle</strong><small>{{'receipt'|tr}}</small></div></div>
+    <div class="receipt-pair"><span>{{'passenger'|tr}}</span><strong>{{receipt.passengerName}}</strong></div>
+    <div class="receipt-pair"><span>{{'pickup'|tr}}</span><strong>{{receipt.pickup.name}}</strong></div>
+    <div class="receipt-pair" *ngIf="receipt.via"><span>{{'extraStop'|tr}}</span><strong>{{receipt.via.name}}</strong></div>
+    <div class="receipt-pair"><span>{{'destination'|tr}}</span><strong>{{receipt.destination.name}}</strong></div>
+    <div class="receipt-pair"><span>{{'pickupDate'|tr}}</span><strong>{{receipt.pickupAt|date:'MMM d, y · h:mm a'}}</strong></div>
+    <div class="receipt-pair"><span>{{'distanceTravelled'|tr}}</span><strong><ng-container *ngIf="receipt.distanceKm!==null; else noReceiptDistance">{{receipt.distanceKm|number:'1.1-2'}} km</ng-container><ng-template #noReceiptDistance>—</ng-template></strong></div>
+    <div class="receipt-pair" *ngIf="receipt.distanceKm!==null"><span>{{'ratePerKilometer'|tr}}</span><strong>USD {{(receipt.fareRateCentsPerKm/100)|number:'1.2-2'}} / km</strong></div>
+    <div class="receipt-pair" *ngIf="receipt.distanceKm!==null"><span>{{'fareCalculation'|tr}}</span><strong>{{fareCalculation(receipt)}}</strong></div>
+    <div class="receipt-pair" *ngIf="receipt.distanceKm===null"><span>{{'fareBreakdown'|tr}}</span><strong>{{'legacyFareNote'|tr}}</strong></div>
+    <div class="receipt-pair"><span>{{'exchangeRate'|tr}}</span><strong>1 USD = {{i18n.formatCfa(receipt.usdToXof)}}</strong></div>
+    <div class="receipt-pair"><span>{{'fareInUsd'|tr}}</span><strong>USD {{receipt.fareCents/100|number:'1.2-2'}}</strong></div>
+    <div class="receipt-total"><span>{{'totalFare'|tr}}</span><strong>{{receipt.fareCents|money:receipt.fareXof}}</strong></div>
+    <div class="receipt-pair" *ngFor="let entry of entries"><span>{{entry.kind}} · {{entry.status}}</span><strong>{{i18n.formatCfa(entry.amountXof)}}</strong></div>
+    <p class="receipt-disclaimer" *ngIf="!entries.length">{{fr?'Aucun paiement enregistré pour ce trajet.':'No payment recorded for this ride.'}}</p>
+    <small class="receipt-attribution"><a href="https://www.exchangerate-api.com" target="_blank" rel="noopener">{{'rateAttribution'|tr}}</a></small>
+ </div>
+</dialog>

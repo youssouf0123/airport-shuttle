@@ -1,0 +1,44 @@
+<div class="tools">
+ <button *ngIf="passenger" class="outline" type="button" (click)="share.showModal();reload()">{{fr?'Partager ma course':'Share My Ride'}}</button>
+ <button *ngIf="!passenger && info?.sharing" class="outline" type="button" [disabled]="busy" (click)="link(true)">{{fr?'Arrêter le partage':'Stop sharing'}}</button>
+ <button class="sos" type="button" [disabled]="sending" (click)="info?.incident?receipt.showModal():begin(confirm)">{{info?.incident?(fr?'SOS actif':'SOS active'):'SOS'}}</button>
+</div>
+<p role="alert" *ngIf="!passenger && error">{{error}}</p>
+<div class="notice" *ngIf="sending||info?.incident||sosError" role="alert">
+ <strong>{{sending?(fr?'Envoi du SOS…':'Sending SOS…'):info?.incident?(info?.incident?.acknowledged?(fr?'SOS pris en charge':'Dispatch acknowledged your SOS'):(fr?'SOS enregistré · En attente de réponse':'SOS recorded · Waiting for dispatch')):(fr?'Envoi non confirmé. Réessayez ou appelez directement.':'SOS not confirmed. Retry or call directly.')}}</strong>
+ <p *ngIf="info?.incident&&!info?.messages?.length">{{fr?'Aucun message envoyé aux contacts.':'No contact messages were sent.'}}</p>
+ <p *ngFor="let m of info?.messages">{{m.total}} · {{m.channel}} · {{delivery(m.status)}}</p>
+ <a href="tel:17">{{fr?'Appeler la police au Mali':'Call police in Mali'}} · 17</a>
+</div>
+<dialog #share [attr.aria-label]="fr?'Partager ma course':'Share My Ride'">
+ <h2>{{fr?'Partager ma course':'Share My Ride'}}</h2>
+ <p>{{fr?'Toute personne disposant du lien peut voir le trajet, le chauffeur, le véhicule et sa position jusqu’à la fin de la course.':'Anyone with the link can see the route, driver, vehicle and its live location until the ride ends. Share only with someone you trust.'}}</p>
+ <button *ngIf="!url" [disabled]="busy" (click)="link()">{{fr?'Créer un lien privé':'Create tracking link'}}</button>
+ <div *ngIf="url">
+  <input readonly #address [value]="url" aria-label="Tracking link" (click)="address.select()">
+  <div class="tools">
+   <button (click)="copy(address)">{{copied?(fr?'Copié':'Copied'):(fr?'Copier':'Copy')}}</button>
+   <a [href]="'https://wa.me/?text='+encoded" target="_blank" rel="noreferrer">WhatsApp</a>
+   <a [href]="'sms:?body='+encoded">SMS</a>
+   <a [href]="'mailto:?subject=Airport%20Shuttle&body='+encoded">Email</a>
+  </div>
+ </div>
+ <p *ngIf="info?.sharing&&!url">{{fr?'Un lien est actif. Un nouveau lien remplacera le précédent lien manuel.':'Sharing is active. A new link replaces your previous manual link.'}}</p>
+ <button class="sos" *ngIf="url||info?.sharing" [disabled]="busy" (click)="link(true)">{{fr?'Révoquer tous mes liens pour cette course':'Revoke all my links for this ride'}}</button>
+ <p *ngIf="error" role="alert">{{error}}</p>
+ <button class="outline" (click)="share.close()">{{fr?'Fermer':'Close'}}</button>
+</dialog>
+<dialog #confirm aria-label="SOS" (cancel)="cancel()" (close)="cancel()">
+ <h2>{{fr?'Envoi du SOS dans':'Sending SOS in'}} {{seconds}} s</h2>
+ <p>{{fr?'La répartition recevra une alerte avec la dernière position disponible du véhicule. La police ne sera pas appelée automatiquement.':'Dispatch will receive an alert with the latest available vehicle location. Police are not called automatically.'}}</p>
+ <p>{{info?.contacts&&info?.sms?(fr?'Nous tenterons de prévenir vos contacts par SMS.':'We’ll also try to text your emergency contacts.'):(fr?'SMS indisponibles ou aucun contact.':'SMS unavailable or no contacts saved.')}}</p>
+ <div class="tools"><button autofocus class="outline" (click)="cancel();confirm.close()">{{fr?'Annuler':'Cancel'}}</button>
+ <button class="sos" (click)="send(confirm)">{{fr?'Envoyer maintenant':'Send now'}}</button></div>
+ <a href="tel:17">{{fr?'Appeler la police au Mali':'Call police in Mali'}} · 17</a>
+</dialog>
+<dialog #receipt aria-label="SOS">
+ <h2>{{fr?'SOS actif':'SOS active'}}</h2>
+ <p>{{fr?'En cas de danger, appelez les secours directement.':'If you are in danger, call emergency services directly.'}}</p>
+ <a href="tel:17">{{fr?'Police au Mali':'Police in Mali'}} · 17</a>
+ <button class="outline" (click)="receipt.close()">{{fr?'Fermer':'Close'}}</button>
+</dialog>

@@ -3,13 +3,22 @@ import {Api} from './api';
 import {I18n} from './i18n';
 
 export type Duty='ONLINE'|'BREAK'|'OFFLINE';
-type Presence={status:Duty;enabled:boolean};
+type Presence={status:Duty;enabled:boolean;licenseExpires?:string;insuranceExpires?:string;today:string;onRoute:boolean};
 
 @Injectable({providedIn:'root'})
 export class LocationSharing {
  private api=inject(Api);
  private language=inject(I18n);
  get fr(){return this.language.language()==='fr'}
+ documents=signal<Presence|null>(null);
+ warnings=computed(()=>{
+   const data=this.documents();
+   if(!data)return [];
+   const limit=new Date(Date.parse(data.today)+30*86400000).toISOString().slice(0,10);
+   return [data.licenseExpires,data.insuranceExpires].flatMap((date,index)=>
+      date&&date<=limit?[{date,license:index===0,expired:date<data.today}]:[]);
+ });
+ restricted=computed(()=>this.warnings().some(w=>w.expired));
  status=signal<Duty|undefined>(undefined);
  enabled=signal(false);
  busy=signal(false);
@@ -33,6 +42,7 @@ export class LocationSharing {
   clearInterval(this.timer);
   this.session++;
   this.owner=undefined;
+  this.documents.set(null);
   this.status.set(undefined);
   this.enabled.set(false);
   this.prompt.set(false);
@@ -43,6 +53,7 @@ export class LocationSharing {
  }
  private current(token:number){return token===this.session&&this.owner!=null&&this.owner===this.api.user()?.id}
  private apply(data:Presence){
+  this.documents.set(data);
   this.status.set(data.status);
   this.enabled.set(!!data.enabled);
   this.lastSync=Date.now();

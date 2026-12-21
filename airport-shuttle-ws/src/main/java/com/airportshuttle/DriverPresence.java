@@ -34,9 +34,10 @@ public class DriverPresence {
     private Map<String,Object> read(long id){
         return db.queryForMap("""
             SELECT IF(duty_seen>NOW()-INTERVAL 5 MINUTE,duty,'OFFLINE') AS status,
-                   location_enabled AS enabled
-            FROM users WHERE id=?
-            """,id);
+                   location_enabled AS enabled,%s AS licenseExpires,%s AS insuranceExpires,
+                   UTC_DATE() AS today,%s AS onRoute
+            FROM users u WHERE u.id=?
+            """.formatted(FleetValidity.LICENSE,FleetValidity.POLICY,FleetValidity.ON_ROUTE),id);
     }
     @GetMapping("/availability")
     public Map<String,Object> current(HttpServletRequest r){return read(driver(r));}
@@ -69,6 +70,8 @@ public class DriverPresence {
         long id=driver(r);
         lock(id);
         if(input.status()==Duty.ONLINE){
+            if(!db.queryForObject("SELECT "+FleetValidity.ON_ROUTE+" FROM users u WHERE u.id=?",Boolean.class,id))
+                FleetValidity.require(db,id,java.time.Instant.now());
             Fix fix=input.position();
             if(fix==null||!Double.isFinite(fix.lat())||!Double.isFinite(fix.lng()))
                 throw error(400,"A current GPS position is required.");
@@ -117,6 +120,8 @@ public class DriverPresence {
 
     @Scheduled(fixedDelay=60000)
     public void expire(){
+        if(db.update("UPDATE users u SET duty='OFFLINE',"+CLEAR+" WHERE u.role='DRIVER' AND duty='ONLINE' AND NOT ("+
+                FleetValidity.CURRENT+") AND NOT "+FleetValidity.ON_ROUTE)>0) updates.dutyChanged();
         if(db.update("UPDATE users SET duty='OFFLINE',"+CLEAR+" WHERE duty<>'OFFLINE' AND duty_seen<=NOW()-INTERVAL 5 MINUTE")>0)
             updates.dutyChanged();
         db.update("UPDATE users SET "+CLEAR+" WHERE map_at<=NOW()-INTERVAL 2 MINUTE");

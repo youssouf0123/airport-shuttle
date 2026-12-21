@@ -24,7 +24,7 @@ public class TripService {
 			Instant arrivedAt, Integer waitSeconds, String cancellationReason,
 			Instant noShowAvailableAt,
 			String driverPhone, String driverEmail, Instant createdAt,
-			Instant updatedAt) {
+			Instant updatedAt, Instant offerUntil, int offerFailures, String paymentMethod, Long cashDueXof) {
 	}
 
 	public record AssignmentOption(long driverId, String driverName, String vehicle, boolean available,
@@ -34,12 +34,18 @@ public class TripService {
 	public record HistoryTrip(Trip trip, String passengerEmail, String passengerPhone, String passengerAddress, String driverEmail, String driverPhone, String driverAddress, Integer ratingScore, String ratingComment) {}
 	public record HistoryPage(List<HistoryTrip> content, int page, int size, long totalElements, int totalPages) {}
 	public record DispatcherQueuePage(List<Trip> content, int page, int size, long totalElements, int totalPages,
-			long pendingCount, long activeCount, long completedTodayCount, Map<Long,String> attentionReasons) {}
+			long pendingCount, long activeCount, long completedTodayCount, Map<Long,String> attentionReasons,
+            boolean autoAssign, List<Map<String,Object>> documentAlerts,List<Map<String,Object>> assignmentNotices) {}
 	public record SharedCandidatePage(List<Trip> content, int page, int size, long totalElements, int totalPages) {}
 
 	public record Booking(@Min(1) long pickupId, @Min(1) long destinationId, @Size(max = 20) String flight,
-			@NotNull Instant pickupAt, @Min(1) @Max(8) int passengers, @Min(0) @Max(12) int bags,
-			@NotNull @Size(max = 500) String notes, String rideType, @NotBlank @Size(max = 80) String requestKey) {
+			Instant pickupAt, boolean pickupNow, @Min(1) @Max(8) int passengers, @Min(0) @Max(12) int bags,
+			@NotNull @Size(max = 500) String notes, String rideType, @NotBlank @Pattern(regexp="CASH|ORANGE_MONEY|MOOV_MONEY|WAVE") String paymentMethod, @NotBlank @Size(max = 80) String requestKey) {
+        @AssertTrue(message="Choose immediate pickup or a scheduled pickup time.")
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        public boolean isPickupTimeValid() {
+            return pickupNow == (pickupAt == null);
+        }
 	}
 
 	public record Assign(@Min(1) long driverId, @Min(0) int version) {
@@ -59,6 +65,7 @@ public class TripService {
 	private final JdbcTemplate db;
 	private final FareService fares;
 	private final TripUpdates updates;
+    private final RideSafety safety;
 	private final org.springframework.transaction.support.TransactionTemplate writes;
 	private final TextMessageService textMessages;
 	private volatile Map<Long, Location> locationCache;
@@ -69,9 +76,10 @@ public class TripService {
 	private static final Map<String, String> NEXT = Map.of("ASSIGNED", "ACCEPTED", "ACCEPTED", "EN_ROUTE", "EN_ROUTE",
 			"ARRIVING", "ARRIVING", "BOARDING", "BOARDING", "IN_TRANSIT", "IN_TRANSIT", "COMPLETED");
 
-	public TripService(TripUpdates updates, JdbcTemplate db, FareService fares, TextMessageService textMessages, org.springframework.transaction.PlatformTransactionManager transactions) {
+	public TripService(RideSafety safety,TripUpdates updates, JdbcTemplate db, FareService fares, TextMessageService textMessages, org.springframework.transaction.PlatformTransactionManager transactions) {
 		this.db = db;
 		this.updates = updates;
+        this.safety=safety;
 		this.fares = fares;
 		this.writes = new org.springframework.transaction.support.TransactionTemplate(transactions);
 		this.textMessages=textMessages;
@@ -137,7 +145,13 @@ public class TripService {
 				includeDriverContact ? r.getString("driver_phone") : null,
 				includeDriverContact ? r.getString("driver_email") : null,
 				r.getTimestamp("created_at").toInstant(),
-				r.getTimestamp("updated_at").toInstant());
+				r.getTimestamp("updated_at").toInstant(),
+                !includeDriverContact && "ASSIGNED".equals(r.getString("status")) && r.getTimestamp("offer_until")!=null
+                    ? r.getTimestamp("offer_until").toInstant() : null,
+                includeDriverContact ? 0 : r.getInt("offer_failures"),
+                includePassengerPhone && !"CASH".equals(r.getString("payment_method")) ? null : r.getString("payment_method"),
+                "CASH".equals(r.getString("payment_method")) && Set.of("ARRIVING","BOARDING").contains(r.getString("status"))
+                    ? Math.max(0L,r.getLong("balance_xof")) : null);
 	}
 
 	private static final String NET_BALANCE = "(CASE WHEN t.status='CANCELLED' THEN 0 ELSE t.fare_xof END) - "
@@ -151,7 +165,7 @@ public class TripService {
             +DriverPresence.ONLINE.replace("u.","d.")+") gps_visible";
 	private static final String SELECT = "SELECT t.*,"+BALANCE+",p.name passenger_name,p.phone passenger_phone,d.name driver_name,"+TRIP_VEHICLE+",d.phone driver_phone,d.email driver_email FROM trips t JOIN users p ON p.id=t.passenger_id LEFT JOIN users d ON d.id=t.driver_id ";
 
-	private static final String DRIVER_LIST = SELECT.replace(BALANCE,"NULL AS balance_xof");
+	private static final String DRIVER_LIST = SELECT;
 
 	public List<Trip> list(User u) {
 		return switch (u.role()) {
@@ -160,6 +174,8 @@ public class TripService {
 		default -> db.query(SELECT + "WHERE t.status NOT IN ('COMPLETED','CANCELLED') OR (t.status='COMPLETED' AND t.completed_at>=CURRENT_DATE AND t.completed_at<CURRENT_DATE + INTERVAL 1 DAY) ORDER BY t.pickup_at", mapper(false, false));
 		};
 	}
+
+    void dispatchSettingChanged(){ updates.dutyChanged(); }
 
 	public DispatcherQueuePage dispatcherQueue(User user, String status, String search, int requestedPage, int requestedSize) {
 		role(user, "DISPATCHER");
@@ -176,11 +192,12 @@ public class TripService {
 		});
 		List<Object> args=new ArrayList<>();
 		String overdue="t.status IN ('REQUESTED','ASSIGNED','ACCEPTED','EN_ROUTE') AND t.pickup_at<NOW()";
+		String stalled="t.status IN ('ASSIGNED','REQUESTED') AND t.offer_failures>=3";
 		String released="t.status='REQUESTED' AND EXISTS(SELECT 1 FROM notifications n WHERE n.trip_id=t.id AND n.kind LIKE 'RELEASED%')";
 		String failure="EXISTS(SELECT 1 FROM sms_outbox o WHERE o.trip_id=t.id AND o.status IN ('UNKNOWN','FAILED')) OR EXISTS(SELECT 1 FROM notifications n JOIN push_deliveries d ON d.notification_id=n.id WHERE n.trip_id=t.id AND n.read_at IS NULL AND d.delivered=false AND d.attempts>=3)";
 		String refund="("+NET_BALANCE+")<0";
 		boolean attention=selectedStatus.equals("attention");
-		if(attention) where=new StringBuilder(" WHERE (("+overdue+") OR ("+released+") OR ("+failure+") OR ("+refund+"))");
+		if(attention) where=new StringBuilder(" WHERE (("+stalled+") OR ("+overdue+") OR ("+released+") OR ("+failure+") OR ("+refund+"))");
 		String query=search==null?"":search.trim().toLowerCase(Locale.ROOT);
 		if(!query.isEmpty()){where.append(" AND (CAST(t.id AS CHAR) LIKE ? OR LOWER(p.name) LIKE ? OR LOWER(COALESCE(t.flight,'')) LIKE ?)");String like="%"+query+"%";args.add(like);args.add(like);args.add(like);}
 		String from=" FROM trips t JOIN users p ON p.id=t.passenger_id LEFT JOIN users d ON d.id=t.driver_id"+where;
@@ -203,14 +220,17 @@ public class TripService {
 				};
 		List<Object> pageArgs=new ArrayList<>(args);pageArgs.add(size);pageArgs.add((long)page*size);
 		Map<Long,String> reasons=new HashMap<>();
-		String reasonColumn=attention?",CONCAT_WS(',',IF("+released+",'released',NULL),IF("+overdue+",'overdue',NULL),IF("+failure+",'notification',NULL),IF("+refund+",'refund',NULL)) AS reasons":"";
+		String reasonColumn=attention?",CONCAT_WS(',',IF("+stalled+",'timeout',NULL),IF("+released+",'released',NULL),IF("+overdue+",'overdue',NULL),IF("+failure+",'notification',NULL),IF("+refund+",'refund',NULL)) AS reasons":"";
 		RowMapper<Trip> tripMapper=mapper(false,false);
 		List<Trip> content=db.query("SELECT t.*,"+BALANCE+",p.name passenger_name,p.phone passenger_phone,d.name driver_name,"+TRIP_VEHICLE+",d.phone driver_phone,d.email driver_email"+reasonColumn+from+" ORDER BY t.pickup_at,t.id LIMIT ? OFFSET ?",(rs,n)->{
 			Trip trip=tripMapper.mapRow(rs,n);
 			if(attention)reasons.put(trip.id(),rs.getString("reasons"));
 			return trip;
 		},pageArgs.toArray());
-		return new DispatcherQueuePage(content,page,size,total,(int)Math.min(Integer.MAX_VALUE,(total+size-1)/size),pending,activeCount,completedCount,reasons);
+		return new DispatcherQueuePage(content,page,size,total,(int)Math.min(Integer.MAX_VALUE,(total+size-1)/size),pending,activeCount,completedCount,reasons,
+            "1".equals(db.queryForObject("SELECT setting_value FROM app_settings WHERE setting_key='auto_dispatch'",String.class)),
+            FleetValidity.alerts(db),
+            db.queryForList("SELECT id,trip_id AS tripId,message,IF(kind LIKE 'LIMIT:%',1,0) AS escalation FROM notifications WHERE user_id=? AND read_at IS NULL AND (kind LIKE 'AUTO:%' OR kind LIKE 'LIMIT:%') ORDER BY escalation DESC,id DESC LIMIT 5", user.id()));
 	}
 
 	public SharedCandidatePage sharedRideCandidates(User user,int requestedPage,int requestedSize){
@@ -356,14 +376,14 @@ public class TripService {
 
 	public Trip book(User u, Booking b) {
 		role(u, "PASSENGER");
-		return reserve(u, List.of(b), null, null).get(0);
+		return reserve(u, List.of(b), null, null,null,null).get(0);
 	}
 
 	private static final com.fasterxml.jackson.databind.ObjectMapper BOOKING_JSON=new com.fasterxml.jackson.databind.ObjectMapper();
     private String fingerprint(Booking b) {
         try {
             byte[] bytes=BOOKING_JSON.writeValueAsBytes(List.of(
-                b.pickupId(), b.destinationId(), b.pickupAt().toString(), Objects.toString(b.flight(),"").trim().toUpperCase(Locale.ROOT),
+                b.pickupId(), b.destinationId(), b.pickupNow() ? "NOW" : b.pickupAt().toString(), Objects.toString(b.flight(),"").trim().toUpperCase(Locale.ROOT),
                 b.passengers(),b.bags(),b.notes(),normalizeRideType(b.rideType())));
             return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch(java.io.IOException | java.security.NoSuchAlgorithmException ex){throw new IllegalStateException(ex);}
@@ -371,15 +391,16 @@ public class TripService {
 
     private Trip insertBooking(User u, Booking b, FareService.Quote quote) {
 		String rideType = normalizeRideType(b.rideType());
-		if (b.pickupAt().isBefore(Instant.now().plusSeconds(60))
-				|| b.pickupAt().isAfter(Instant.now().plus(Duration.ofDays(180))))
+		Instant now = Instant.now();
+		if (!b.pickupNow() && (b.pickupAt().isBefore(now.plusSeconds(60))
+				|| b.pickupAt().isAfter(now.plus(Duration.ofDays(180)))))
 			throw error(400, "Pickup must be at least a minute from now and within 180 days.");
 		db.update(
-			"INSERT INTO trips(passenger_id,pickup_id,destination_id,flight,pickup_at,passengers,bags,notes,ride_type,fare_cents,distance_km,fare_rate_cents_per_km,usd_xof_rate,usd_xof_rate_at,fare_xof,fare_discount_percent,request_key,booking_fingerprint) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO trips(passenger_id,pickup_id,destination_id,flight,pickup_at,passengers,bags,notes,ride_type,fare_cents,distance_km,fare_rate_cents_per_km,usd_xof_rate,usd_xof_rate_at,fare_xof,fare_discount_percent,request_key,booking_fingerprint,payment_method) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 				u.id(), b.pickupId(), b.destinationId(), b.flight() == null ? "" : b.flight().trim().toUpperCase(Locale.ROOT),
-				Timestamp.from(b.pickupAt()), b.passengers(), b.bags(), b.notes(), rideType, quote.usdCents(), quote.distanceKm(), quote.ratePerKmCents(),
+				Timestamp.from(b.pickupNow() ? now : b.pickupAt()), b.passengers(), b.bags(), b.notes(), rideType, quote.usdCents(), quote.distanceKm(), quote.ratePerKmCents(),
 				quote.usdToXof(), quote.rateFetchedAt() == null ? null : Timestamp.from(quote.rateFetchedAt()), quote.xofAmount(),quote.discountPercent(),
-				b.requestKey(), fingerprint(b));
+				b.requestKey(), fingerprint(b), b.paymentMethod());
 		long id = db.queryForObject("SELECT id FROM trips WHERE passenger_id=? AND request_key=?", Long.class, u.id(),
 				b.requestKey());
 		updates.changed(u.id(), null);
@@ -388,21 +409,38 @@ public class TripService {
 	}
 
 	public List<Trip> bookSeries(User user, List<Booking> bookings, String kind, String frequency) {
-		role(user, "PASSENGER");
-		if (bookings == null || bookings.isEmpty() || bookings.size() > 30)
+		role(user,"PASSENGER");
+        validateSeries(bookings,kind,frequency);
+        return reserve(user,bookings,kind,frequency,null,null);
+    }
+
+    void validateSeries(List<Booking> bookings,String kind,String frequency){
+        if (bookings == null || bookings.isEmpty() || bookings.size() > 30)
 			throw error(400, "A booking series must contain between 1 and 30 rides.");
 		if (!Set.of("SINGLE", "ROUND_TRIP", "RECURRING").contains(kind))
 			throw error(400, "Choose a valid booking type.");
-		if (kind.equals("ROUND_TRIP") && bookings.size() != 2)
+		if (bookings.stream().skip(1).anyMatch(Booking::pickupNow))
+            throw error(400,"Only the first pickup can be immediate.");
+        if(kind.equals("SINGLE") && bookings.size()!=1)throw error(400,"Choose one ride.");
+        if (kind.equals("ROUND_TRIP") && bookings.size() != 2)
 			throw error(400, "A round trip must have an outbound and return ride.");
 		if (kind.equals("RECURRING") && !Set.of("DAILY", "WEEKLY").contains(frequency))
 			throw error(400, "Choose daily or weekly recurrence.");
 		if (!kind.equals("RECURRING") && !frequency.equals("NONE"))
 			throw error(400, "Only recurring bookings can use a repeat frequency.");
-		return reserve(user, bookings, kind, frequency);
-	}
+		}
 
-	private List<Trip> reserve(User user, List<Booking> bookings, String kind, String frequency) {
+    List<FareService.Quote> quotes(List<Booking> bookings){
+        return bookings.stream().map(b -> {
+            routeValid(b.pickupId(),b.destinationId(),null);
+            return fares.quote(location(b.pickupId()),location(b.destinationId()),null,normalizeRideType(b.rideType()));
+        }).toList();
+    }
+
+    List<Trip> reserve(User user, List<Booking> bookings, String kind, String frequency,
+                       List<FareService.Quote> paidQuotes,String receipt) {
+        if(receipt==null && bookings.stream().anyMatch(b->!"CASH".equals(b.paymentMethod())))
+            throw error(409,"Complete electronic checkout before requesting a ride.");
 		List<String> keys = bookings.stream().map(Booking::requestKey).toList();
 		if (new HashSet<>(keys).size() != keys.size())
 			throw error(400, "Each ride needs a distinct request key.");
@@ -410,11 +448,8 @@ public class TripService {
 		if (previous != null) return previous;
 
 		// Routing may block on network I/O. Finish all quotes before taking a connection and lock.
-		List<FareService.Quote> quotes = bookings.stream().map(b -> {
-			routeValid(b.pickupId(), b.destinationId(), null);
-			return fares.quote(location(b.pickupId()), location(b.destinationId()), null, normalizeRideType(b.rideType()));
-		}).toList();
-		return writes.execute(tx -> {
+		List<FareService.Quote> quotes = paidQuotes==null?quotes(bookings):paidQuotes;
+        return writes.execute(tx -> {
 			db.queryForList("SELECT id FROM users WHERE id=? FOR UPDATE", user.id());
 			List<Trip> concurrent = replay(user, bookings, keys, kind, frequency);
 			if (concurrent != null) return concurrent;
@@ -428,7 +463,12 @@ public class TripService {
 				Trip trip = insertBooking(user, bookings.get(i), quotes.get(i));
 				if (seriesId != null)
 					db.update("UPDATE trips SET series_id=? WHERE id=? AND passenger_id=?", seriesId, trip.id(), user.id());
-				result.add(trip);
+				if(receipt!=null){
+                    db.update("INSERT INTO trip_transactions(trip_id,recorded_by,kind,provider,reference,amount_xof,status,confirmed_at) VALUES(?,?,'PAYMENT',?,?,?,'CONFIRMED',NOW())",
+                        trip.id(),user.id(),bookings.get(i).paymentMethod(),receipt+(bookings.size()>1?"-"+(i+1):""),trip.fareXof());
+                    trip=get(trip.id(),user);
+                }
+                result.add(trip);
 			}
 			return result;
 		});
@@ -455,7 +495,8 @@ public class TripService {
 		for (int i=0; i<bookings.size(); i++) {
             var b=bookings.get(i);
             String fingerprint=db.queryForObject("SELECT booking_fingerprint FROM trips WHERE id=?",String.class,saved.get(i).id());
-            if(fingerprint!=null && !fingerprint.equals(fingerprint(b)))
+            String method=db.queryForObject("SELECT payment_method FROM trips WHERE id=?",String.class,saved.get(i).id());
+            if(!Objects.equals(method,b.paymentMethod()) || fingerprint!=null && !fingerprint.equals(fingerprint(b)))
                 throw error(409,"This booking key was used with different details. Check My Rides before retrying.");
         }
         return saved.stream().map(row -> get(row.id(), user)).toList();
@@ -476,6 +517,7 @@ public class TripService {
 			var trips=db.query(SELECT+" WHERE t.id IN ("+marks+") ORDER BY t.pickup_at,t.id",mapper(false,false),tripIds.toArray());
 			if(db.queryForList("SELECT id FROM users u WHERE id=? AND "+DriverPresence.ONLINE,driverId).isEmpty())
                 throw error(409,"Choose an online driver.");
+            FleetValidity.require(db,driverId,trips.get(trips.size()-1).pickupAt());
             var capacity=vehicleCapacity(driverId);
 			if(Duration.between(trips.get(0).pickupAt(),trips.get(trips.size()-1).pickupAt()).compareTo(Duration.ofHours(1))>0)
 				throw error(409,"Grouped rides must be scheduled within 60 minutes.");
@@ -495,11 +537,12 @@ public class TripService {
 		int bags=rides.stream().mapToInt(r->((Number)r.get("bags")).intValue()).sum();
 		if(Duration.between(earliest,latest).toMinutes()>60) throw error(409,"Grouped rides must be scheduled within 60 minutes of each other.");
 		db.query("SELECT u.id FROM users u JOIN vehicles v ON v.id=u.vehicle_id AND v.active=true WHERE u.id=? AND u.role='DRIVER' AND u.active=true AND u.blocked=false AND "+DriverPresence.ONLINE+" FOR UPDATE",(rs,n)->rs.getLong(1),driverId).stream().findFirst().orElseThrow(()->error(404,"Available driver not found."));
+		FleetValidity.require(db,driverId,latest);
 		int conflicts=db.queryForObject("SELECT COUNT(*) FROM trips WHERE driver_id=? AND status NOT IN ('COMPLETED','CANCELLED') AND pickup_at>? AND pickup_at<? AND id NOT IN ("+marks+")",Integer.class,buildArgs(driverId,Timestamp.from(earliest.minus(Duration.ofMinutes(90))),Timestamp.from(latest.plus(Duration.ofMinutes(90))),tripIds));
 		if(conflicts>0) throw error(409,"The driver has another ride within the 90-minute scheduling window.");
 		db.update("INSERT INTO shared_ride_groups(dispatcher_id,driver_id,max_detour_minutes) VALUES(?,?,?)",dispatcher.id(),driverId,limit);
 		long groupId=db.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
-		for(Map<String,Object> ride:rides){long id=((Number)ride.get("id")).longValue();db.update("UPDATE trips SET driver_id=?,shared_group_id=?,status='ASSIGNED',version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",driverId,groupId,id);db.update("INSERT INTO trip_events(trip_id,actor_id,status,detail) VALUES(?,?,'ASSIGNED','Assigned as part of a shared ride group')",id,dispatcher.id());long passenger=((Number)ride.get("passenger_id")).longValue();updates.changed(passenger,driverId);notifyPassenger(id,passenger,"SHARED_ASSIGNED_"+groupId,"A driver has been assigned to your shared shuttle ride.");}
+		for(Map<String,Object> ride:rides){long id=((Number)ride.get("id")).longValue();db.update("UPDATE trips SET driver_id=?,shared_group_id=?,status='ASSIGNED',offer_until=NOW(3)+INTERVAL 60 SECOND,offer_expired=FALSE,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",driverId,groupId,id);db.update("INSERT INTO trip_events(trip_id,actor_id,status,detail) VALUES(?,?,'ASSIGNED','Assigned as part of a shared ride group')",id,dispatcher.id());long passenger=((Number)ride.get("passenger_id")).longValue();updates.changed(passenger,driverId);notifyPassenger(id,passenger,"SHARED_ASSIGNED_"+groupId,"A driver has been assigned to your shared shuttle ride.");}
 		replanGroup(groupId,previewKey);
 		var itinerary=stopsForGroup(groupId);
 		return Map.of("groupId",groupId,"driverId",driverId,"tripIds",tripIds,"passengers",seats,"bags",bags,"itinerary",itinerary);
@@ -688,6 +731,29 @@ public class TripService {
 		List<Object> args=new ArrayList<>(List.of(driverId,from,to));args.addAll(ids);return args.toArray();
 	}
 
+    public record CashReceipt(@NotNull @Min(0) Integer version,@Positive long amountXof,@NotNull UUID requestId){}
+
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public Trip collect(long id,User driver,CashReceipt cash){
+        role(driver,"DRIVER");
+        db.queryForList("SELECT id FROM trips WHERE id=? FOR UPDATE",id);
+        Trip t=get(id,driver);
+        String ref="AS-CASH-"+cash.requestId();
+        if(!db.queryForList("SELECT id FROM trip_transactions WHERE trip_id=? AND recorded_by=? AND amount_xof=? AND reference=? AND provider='CASH' AND kind='PAYMENT' AND status='CONFIRMED'",
+                id,driver.id(),cash.amountXof(),ref).isEmpty())return t;
+        if(!"BOARDING".equals(t.status()) || t.version()!=cash.version() ||
+                !Objects.equals(t.cashDueXof(),cash.amountXof()))
+            throw error(409,"Check the latest ride and cash amount before confirming.");
+        if(!db.queryForList("SELECT id FROM trip_transactions WHERE trip_id=? AND status='PENDING'",id).isEmpty())
+            throw error(409,"A payment is pending. Contact dispatch before collecting cash.");
+        db.update("INSERT INTO trip_transactions(trip_id,recorded_by,kind,provider,reference,amount_xof,status,confirmed_at) VALUES(?,?,'PAYMENT','CASH',?,?,'CONFIRMED',NOW())",
+                id,driver.id(),ref,cash.amountXof());
+        db.update("UPDATE trips SET version=version+1 WHERE id=?",id);
+        event(id,driver,"BOARDING","Cash received: "+cash.amountXof()+" CFA");
+        updates.changed(t.passengerId(),driver.id());
+        return get(id,driver);
+    }
+
 	// Recheck conflicts after acquiring the driver lock, even if another writer just committed.
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
 	public Trip assign(long id, User u, Assign a) {
@@ -710,15 +776,73 @@ public class TripService {
 				Integer.class, a.driverId(), id, Timestamp.from(t.pickupAt().minusSeconds(5400)), Timestamp.from(t.pickupAt().plusSeconds(5400)));
 		if (conflicts > 0)
 			throw error(409, "Driver has another trip within 90 minutes of this pickup.");
+        FleetValidity.require(db,a.driverId(),t.pickupAt());
+        saveAssignment(t,a.driverId(),(String)d.get("name"),u);
+        return get(id,u);
+    }
+
+    // The scheduler holds the pending trip and driver locks in this transaction.
+    void assignAutomatically(long id,long driverId,boolean separate) {
+        Trip t=db.queryForObject(SELECT+"WHERE t.id=? AND (t.status='REQUESTED' OR (t.status='ASSIGNED' AND t.offer_until<=NOW(3)))",
+                mapper(false,false),id);
+        FleetValidity.require(db,driverId,t.pickupAt());
+        if(separate) detach(t);
+        saveAssignment(t,driverId,db.queryForObject("SELECT name FROM users WHERE id=?",String.class,driverId),null);
+    }
+
+    void recordOfferFailure(long id, long driver, boolean timeout) {
+        db.update("UPDATE trips SET offer_failures=offer_failures+1,offer_expired=? WHERE id=?",timeout,id);
+        if(timeout){
+            db.update("INSERT IGNORE INTO offer_rotation(trip_id,driver_id) VALUES(?,?)",id,driver);
+            db.update("""
+                INSERT INTO trip_events(trip_id,actor_id,status,detail)
+                SELECT ?,NULL,'OFFER_TIMEOUT',CONCAT('No response within 60 seconds from ',name)
+                FROM users WHERE id=?
+                """,id,driver);
+        }
+        db.update("""
+            INSERT INTO notifications(user_id,trip_id,kind,message)
+            SELECT u.id,t.id,CONCAT('LIMIT:',t.version,':',u.id),'Three unanswered or declined offers'
+            FROM users u JOIN trips t ON t.id=? AND t.offer_failures=3
+            WHERE u.role='DISPATCHER' AND u.active AND NOT u.blocked
+            """,id);
+    }
+
+    void returnUnanswered(long id) {
+        Trip t=db.queryForObject(SELECT+"WHERE t.id=?",mapper(false,false),id);
+        detach(t);
+        db.update("""
+            UPDATE trips SET status='REQUESTED',driver_id=NULL,offer_until=NULL,offer_expired=FALSE,
+                version=version+1,updated_at=NOW() WHERE id=?
+            """,id);
+        db.update("UPDATE notifications SET read_at=NOW() WHERE trip_id=? AND read_at IS NULL AND kind NOT LIKE 'LIMIT:%'",id);
+        db.update("INSERT INTO trip_events(trip_id,actor_id,status,detail) VALUES(?,NULL,'REQUESTED','No available driver after timeout. Retrying automatically.')",id);
+        notifyPassenger(id,t.passengerId(),"RELEASED_"+(t.version()+1),"Your driver did not respond. We are looking for another driver.");
+        updates.changed(t.passengerId(),t.driverId());
+    }
+
+    void offerChanged(long passenger,long driver){updates.changed(passenger,driver);}
+
+    private void saveAssignment(Trip t,long driverId,String name,User actor) {
+        long id=t.id();
 		db.update(
-			"UPDATE trips SET driver_id=?,status='ASSIGNED',driver_lat=NULL,driver_lng=NULL,location_at=NULL,eta_minutes=NULL,arrived_at=NULL,wait_seconds=NULL,cancellation_reason=NULL,alert_generation=alert_generation+1,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",
-				a.driverId(), id);
-		db.update("UPDATE notifications SET read_at=CURRENT_TIMESTAMP WHERE trip_id=? AND read_at IS NULL", id);
+			"UPDATE trips SET driver_id=?,status='ASSIGNED',offer_until=NOW(3)+INTERVAL 60 SECOND,offer_expired=FALSE,driver_lat=NULL,driver_lng=NULL,location_at=NULL,eta_minutes=NULL,arrived_at=NULL,wait_seconds=NULL,cancellation_reason=NULL,alert_generation=alert_generation+1,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+				driverId, id);
+		db.update("UPDATE notifications SET read_at=CURRENT_TIMESTAMP WHERE trip_id=? AND read_at IS NULL AND kind NOT LIKE 'LIMIT:%'", id);
 		if (t.driverId() != null) updates.changed(t.passengerId(), t.driverId());
-		updates.changed(t.passengerId(), a.driverId());
-		event(id, u, "ASSIGNED", "Assigned to " + d.get("name"));
-		notifyPassenger(id, t.passengerId(), "ASSIGNED_" + (t.version()+1), "A driver has been assigned to your ride.");
-		return get(id, u);
+		updates.changed(t.passengerId(), driverId);
+		if (actor != null) {
+            event(id, actor, "ASSIGNED", "Assigned to " + name);
+        } else {
+            db.update("INSERT INTO trip_events(trip_id,actor_id,status,detail) VALUES(?,NULL,'ASSIGNED',?)",
+                    id,"Automatically assigned to "+name);
+            db.update("""
+                INSERT INTO notifications(user_id,trip_id,kind,message)
+                SELECT id,?,CONCAT('AUTO:',?,':',id),? FROM users
+                WHERE role='DISPATCHER' AND active AND NOT blocked
+                """,id,t.version()+1,name);
+        }
+		notifyPassenger(id, t.passengerId(), "ASSIGNED_" + (t.version()+1), t.driverId()==null?"A driver has been assigned to your ride.":"Your assigned driver has changed. Check My Rides for the updated details.");
 	}
 
 	public List<AssignmentOption> assignmentOptions(long tripId, User user) {
@@ -730,7 +854,7 @@ public class TripService {
 				+ "FROM users u LEFT JOIN vehicles v ON v.id=u.vehicle_id AND v.active=true "
 				+ "LEFT JOIN trips t ON t.driver_id=u.id AND t.id<>? "
 				+ "AND t.status NOT IN ('COMPLETED','CANCELLED') AND t.pickup_at>? AND t.pickup_at<? "
-				+ "WHERE u.role='DRIVER' AND u.active=true AND u.blocked=false AND "+DriverPresence.ONLINE+" GROUP BY u.id,u.name,v.display_label,v.seatbelts ORDER BY u.name",
+				+ "WHERE u.role='DRIVER' AND u.active=true AND u.blocked=false AND "+DriverPresence.ONLINE+" AND "+FleetValidity.validThrough("GREATEST(UTC_DATE(),DATE(?))")+" GROUP BY u.id,u.name,v.display_label,v.seatbelts ORDER BY u.name",
 				(r, n) -> {
 					int conflicts = r.getInt("conflict_count");
 					Timestamp next = r.getTimestamp("next_conflict");
@@ -740,7 +864,7 @@ public class TripService {
 					return new AssignmentOption(r.getLong("id"), r.getString("name"), r.getString("vehicle"),
 							conflicts == 0 && capacityAvailable, capacityAvailable, capacity, target.passengers(),
 							conflicts, next == null ? null : next.toInstant());
-				}, tripId, Timestamp.from(target.pickupAt().minusSeconds(5400)), Timestamp.from(target.pickupAt().plusSeconds(5400)));
+				}, tripId, Timestamp.from(target.pickupAt().minusSeconds(5400)), Timestamp.from(target.pickupAt().plusSeconds(5400)),Timestamp.from(target.pickupAt()),Timestamp.from(target.pickupAt()));
 	}
 
 	// Recheck conflicts after acquiring the driver lock, even if another writer just committed.
@@ -781,9 +905,17 @@ public class TripService {
 			role(u, "DRIVER");
 			if (!s.status().equals(NEXT.get(t.status())))
 				throw error(409, "This status change is not allowed.");
-			if (Set.of("ACCEPTED","EN_ROUTE").contains(s.status()) &&
+			if ("ACCEPTED".equals(s.status()) && db.queryForObject(
+                    "SELECT COUNT(*) FROM trips WHERE id=? AND offer_until<=NOW(3) AND NOT offer_expired",Integer.class,id)>0)
+                throw error(409,"The offer timed out. Refresh to check the current assignment.");
+            if (Set.of("ACCEPTED","EN_ROUTE").contains(s.status()) &&
                 db.queryForList("SELECT id FROM users u WHERE id=? AND "+DriverPresence.ONLINE+" FOR UPDATE",u.id()).isEmpty())
                 throw error(409,"Go online with location sharing before accepting or starting a ride.");
+            if (Set.of("ACCEPTED","EN_ROUTE").contains(s.status()))
+                FleetValidity.require(db,u.id(),t.pickupAt());
+            if ("IN_TRANSIT".equals(s.status()) && db.queryForObject(
+                "SELECT COUNT(*) FROM trips t WHERE t.id=? AND payment_method IS NOT NULL AND ("+NET_BALANCE+")>0",Integer.class,id)>0)
+                throw error(409,"Payment is required before starting this ride.");
             validateSharedItineraryProgress(t, s.status());
             if (s.status().equals("EN_ROUTE")) {
 				if(t.sharedGroupId()!=null){
@@ -801,14 +933,25 @@ public class TripService {
 					throw error(409, "Finish your active trip before starting another.");
 			}
 		}
-		if (s.status().equals("REQUESTED")) detach(t);
+		if (s.status().equals("REQUESTED")) {
+            if("ASSIGNED".equals(t.status()))recordOfferFailure(id,u.id(),false);
+            detach(t);
+            db.update("UPDATE notifications SET read_at=NOW() WHERE trip_id=? AND kind LIKE 'AUTO:%' AND read_at IS NULL",id);
+        }
 		String cancellationReason = s.status().equals("CANCELLED")
 				? (u.role().equals("PASSENGER") ? "PASSENGER_CANCELLED" : "DISPATCHER_CANCELLED") : null;
-		db.update("UPDATE trips SET status=?,driver_id=?,completed_at=IF(?='COMPLETED',CURRENT_TIMESTAMP,NULL),"
+		if ("ACCEPTED".equals(s.status()) || TERMINAL.contains(s.status())) {
+            db.update("DELETE FROM offer_rotation WHERE trip_id=?",id);
+            db.update("UPDATE notifications SET read_at=NOW() WHERE trip_id=? AND kind LIKE 'LIMIT:%' AND read_at IS NULL",id);
+            if("ACCEPTED".equals(s.status()))db.update("UPDATE trips SET offer_failures=0 WHERE id=?",id);
+        }
+		db.update("UPDATE trips SET status=?,driver_id=?,offer_until=NULL,offer_expired=FALSE,completed_at=IF(?='COMPLETED',CURRENT_TIMESTAMP,NULL),"
 				+ "vehicle_snapshot=IF(? IN ('COMPLETED','CANCELLED'),?,NULL),arrived_at=CASE WHEN ?='ARRIVING' THEN COALESCE(arrived_at,CURRENT_TIMESTAMP) ELSE arrived_at END,"
 				+ "wait_seconds=CASE WHEN ? IN ('BOARDING','CANCELLED') AND arrived_at IS NOT NULL THEN TIMESTAMPDIFF(SECOND,arrived_at,CURRENT_TIMESTAMP) ELSE wait_seconds END,"
 				+ "cancellation_reason=COALESCE(?,cancellation_reason),version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",
 				s.status(), s.status().equals("REQUESTED") ? null : t.driverId(), s.status(), s.status(), t.vehicle(), s.status(), s.status(), cancellationReason, id);
+		if ("ACCEPTED".equals(s.status()))safety.accepted(id);
+        if (TERMINAL.contains(s.status()) || "REQUESTED".equals(s.status()))safety.end(id);
 		if (s.status().equals("ARRIVING"))
 			db.update("INSERT IGNORE INTO notifications(user_id,trip_id,kind,message) VALUES(?,?, 'DRIVER_ARRIVED',?)",
 					t.passengerId(), id, "Your driver has arrived at " + t.pickup().name() + ". The wait timer has started.");
@@ -849,6 +992,7 @@ public class TripService {
 				t.vehicle(), Math.toIntExact(Math.min(waited, Integer.MAX_VALUE)), id);
 		db.update("UPDATE notifications SET read_at=CURRENT_TIMESTAMP WHERE trip_id=? AND read_at IS NULL", id);
 		updates.changed(t.passengerId(), t.driverId());
+		safety.end(id);
 		event(id, u, "CANCELLED", "Passenger no-show after " + (waited / 60) + " minutes at pickup");
 		notifyPassenger(id, t.passengerId(), "NO_SHOW_" + (t.version()+1), "The ride was closed after the passenger did not arrive.");
 		return get(id, u);
@@ -945,7 +1089,7 @@ public class TripService {
 	public List<Map<String, Object>> events(long id, User u) {
 		get(id, u);
 		return db.queryForList(
-				"SELECT e.id,e.status,e.detail,e.created_at AS createdAt,u.name AS actor FROM trip_events e JOIN users u ON u.id=e.actor_id WHERE trip_id=? ORDER BY e.id",
+				"SELECT e.id,e.status,e.detail,e.created_at AS createdAt,COALESCE(u.name,'Auto-dispatch') AS actor FROM trip_events e LEFT JOIN users u ON u.id=e.actor_id WHERE trip_id=? ORDER BY e.id",
 				id);
 	}
 

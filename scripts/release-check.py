@@ -1,5 +1,5 @@
 """Exercise the built release behind a private TLS proxy and a fresh MySQL server."""
-import datetime, threading, http.server
+import datetime, threading, http.server, time
 import argparse, concurrent.futures, http.client, json, sys, re, secrets, shutil, ssl
 import subprocess as sp, tempfile, urllib.request
 from pathlib import Path
@@ -45,7 +45,7 @@ def concurrency(front,context,env):
     assert call('DRIVER','PUT','availability/location',dict(lat=12.65,lng=-8.01),driver_cookie)[0]==200
     driver=call('DRIVER','GET','auth/me',None,driver_cookie)[1]['id']
     pickup=datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(hours=2)
-    body=dict(pickupId=4,destinationId=1,flight='',pickupAt=pickup.isoformat(),passengers=1,bags=0,notes='',requestKey=secrets.token_hex(16))
+    body=dict(paymentMethod="CASH",pickupId=4,destinationId=1,flight='',pickupAt=pickup.isoformat(),passengers=1,bags=0,notes='',requestKey=secrets.token_hex(16))
     def book(i):
         return call('PASSENGER','POST','trips',body,riders[i])
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
@@ -62,6 +62,24 @@ def concurrency(front,context,env):
         codes=sorted(pool.map(assign,[0,1]))
         assert codes==[200,409],codes
     print('Concurrent replay returned one trip and only one overlapping assignment succeeded',flush=True)
+
+    # Check the real background worker without a dashboard open.
+    def toggle(enabled):
+        assert call('DISPATCHER','PUT','trips/auto-assign',dict(enabled=enabled),operators[0])[0]==200
+    toggle(True)
+    body.update(requestKey=secrets.token_hex(16),pickupAt=(pickup+datetime.timedelta(days=1)).isoformat())
+    status,ride=book(0)
+    assert status==200
+    path='trips/'+str(ride['id'])
+    for _ in range(20):
+        time.sleep(.5)
+        status,ride=call('PASSENGER','GET',path,None,riders[0])
+        if status==200 and ride['status']=='ASSIGNED':
+            break
+    assert ride['driverId']==driver and ride['version']==1
+    toggle(False)
+    assert call('PASSENGER','PUT',path+'/status',dict(status='CANCELLED',version=1),riders[0])[0]==200
+    print('Background assignment verified without an open dashboard',flush=True)
 
 def config(tmp,env,port):
     cert=tmp/'cert.pem'

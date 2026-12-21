@@ -22,6 +22,7 @@ import static com.airportshuttle.TripService.*;
 @RequestMapping("/api")
 public class Api {
 	private final TripService trips;
+    private final AutoDispatch automation;
 	private final FxRateService rates;
 	private final JdbcTemplate db;
 	private final VehicleCatalogService vehicleCatalog;
@@ -30,10 +31,11 @@ public class Api {
 	private final RestClient photon = RestClient.builder().baseUrl("https://photon.komoot.io")
 			.defaultHeader("User-Agent", "AirportShuttle/1.0 contact@airport-shuttle.local").build();
 
-	public Api(TripService trips, JdbcTemplate db, VehicleCatalogService vehicleCatalog,
+	public Api(AutoDispatch automation, TripService trips, JdbcTemplate db, VehicleCatalogService vehicleCatalog,
 			TextMessageService textMessages, FxRateService rates) {
 		this.rates = rates;
 		this.trips = trips;
+        this.automation=automation;
 		this.db = db;
 		this.vehicleCatalog = vehicleCatalog;
 		this.textMessages = textMessages;
@@ -71,7 +73,7 @@ public class Api {
 	}
 
 	public record SeriesBooking(@NotBlank String kind, @NotBlank String frequency,
-			@NotEmpty @Size(max = 30) List<@Valid Booking> bookings) {
+			@NotEmpty @Size(max = 30) List<@NotNull @Valid Booking> bookings) {
 	}
 
 	public record SharedRideRequest(@NotNull @Size(min = 2, max = 8) List<@Min(1) Long> tripIds,
@@ -261,6 +263,16 @@ public class Api {
 	public List<Trip> list(HttpServletRequest r) {
 		return trips.list(user(r));
 	}
+
+    public record AutoAssignSetting(@NotNull Boolean enabled) {}
+
+    @PutMapping("/trips/auto-assign")
+    public void setAutoAssign(@Valid @RequestBody AutoAssignSetting input, HttpServletRequest request) {
+        role(user(request),"DISPATCHER");
+        db.update("UPDATE app_settings SET setting_value=? WHERE setting_key='auto_dispatch'",input.enabled()?"1":"0");
+        request.setAttribute("audit.target","auto-assign="+input.enabled());
+        trips.dispatchSettingChanged();
+    }
 
 	@GetMapping("/trips/queue")
 	public DispatcherQueuePage dispatcherTripQueue(@RequestParam(defaultValue = "active") String status,
@@ -654,7 +666,7 @@ public class Api {
 		if (!validProfilePhoto(contentType, content))
 			throw error(400, "Profile photos must be JPEG, PNG, or WebP images.");
 		db.update("INSERT INTO profile_photos(user_id,content_type,content,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP) "
-				+ "ON DUPLICATE KEY UPDATE content_type=VALUES(content_type),content=VALUES(content),expires_on=NULL,updated_at=CURRENT_TIMESTAMP",
+				+ "ON DUPLICATE KEY UPDATE content_type=VALUES(content_type),content=VALUES(content),updated_at=CURRENT_TIMESTAMP",
 				current.id(), contentType, content);
 		return Map.of("saved", true);
 	}
@@ -737,7 +749,12 @@ public class Api {
         return trip;
 	}
 
-	@PostMapping("/trips/series")
+	@PostMapping("/trips/{id}/cash")
+    public Trip cash(@PathVariable long id,@Valid @RequestBody TripService.CashReceipt cash,HttpServletRequest r){
+        return trips.collect(id,user(r),cash);
+    }
+
+    @PostMapping("/trips/series")
 	public List<Trip> bookSeries(@Valid @RequestBody SeriesBooking request, HttpServletRequest r) {
 		var rides=trips.bookSeries(user(r), request.bookings(), request.kind().toUpperCase(Locale.ROOT),
 				request.frequency().toUpperCase(Locale.ROOT));
@@ -767,7 +784,10 @@ public class Api {
 
 	@PutMapping("/trips/{id}/status")
 	public Trip status(@PathVariable long id, @Valid @RequestBody Status s, HttpServletRequest r) {
-		return trips.status(id, user(r), s);
+		User actor=user(r);
+        if ("ACCEPTED".equals(s.status()) && "DRIVER".equals(actor.role()))
+            automation.beforeAccept(id,actor.id());
+        return trips.status(id, actor, s);
 	}
 
 	@GetMapping("/trips/{id}/assignment-options")
@@ -807,10 +827,10 @@ public class Api {
             role(user(r),"DISPATCHER");
             return db.queryForList("""
                 SELECT u.id,u.name,u.vehicle_id AS vehicleId,v.display_label AS vehicle,
-                       IF(u.location_enabled AND u.duty='ONLINE' AND u.duty_seen>NOW()-INTERVAL 5 MINUTE AND u.map_at>NOW()-INTERVAL 2 MINUTE,1,0) AS onDuty
+                       IF(%s AND %s,1,0) AS onDuty
                 FROM users u LEFT JOIN vehicles v ON u.vehicle_id=v.id AND v.active=true
                 WHERE u.role='DRIVER' AND u.active=true AND u.blocked=false ORDER BY u.name,u.id
-                """);
+                """.formatted(DriverPresence.ONLINE,FleetValidity.CURRENT));
         }
 		return trips.drivers(user(r));
 	}
@@ -833,7 +853,7 @@ public class Api {
 	}
 
 	@PostMapping(value = "/drivers/{id}/license", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-	public Map<String, Boolean> uploadDriverLicense(@PathVariable long id, @RequestParam("file") MultipartFile file,
+	public Map<String, Boolean> uploadDriverLicense(@PathVariable long id, @RequestParam LocalDate expires, @RequestParam("file") MultipartFile file,
 			HttpServletRequest r) throws java.io.IOException {
 		role(user(r), "DISPATCHER");
 		ensureActiveDriver(id);
@@ -849,9 +869,9 @@ public class Api {
 		if (fileName.length() > 180)
 			fileName = fileName.substring(fileName.length() - 180);
 		db.update(
-				"INSERT INTO driver_documents(driver_id,file_name,content_type,file_size,content,updated_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP) "
-						+ "ON DUPLICATE KEY UPDATE file_name=VALUES(file_name),content_type=VALUES(content_type),file_size=VALUES(file_size),content=VALUES(content),expires_on=NULL,updated_at=CURRENT_TIMESTAMP",
-				id, fileName, contentType, content.length, content);
+				"INSERT INTO driver_documents(driver_id,file_name,content_type,file_size,content,expires_on,updated_at) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP) "
+						+ "ON DUPLICATE KEY UPDATE file_name=VALUES(file_name),content_type=VALUES(content_type),file_size=VALUES(file_size),content=VALUES(content),expires_on=VALUES(expires_on),updated_at=CURRENT_TIMESTAMP",
+				id, fileName, contentType, content.length, content, expires);
 		return Map.of("uploaded", true);
 	}
 
@@ -917,11 +937,14 @@ public class Api {
 
 	@PostMapping(value = "/vehicles/{id}/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
 	public Map<String, Boolean> uploadVehicleDocument(@PathVariable long id, @RequestParam MultipartFile file,
-			@RequestParam String description, @RequestParam UUID requestId, HttpServletRequest request)
+			@RequestParam String description, @RequestParam UUID requestId,
+            @RequestParam(defaultValue="false") boolean insurance,
+            @RequestParam(required=false) LocalDate expires, HttpServletRequest request)
 			throws java.io.IOException {
 		User actor = user(request);
 		role(actor, "DISPATCHER");
-		if (description.isBlank() || description.length() > 300)
+		if (insurance && expires==null) throw error(400,"Enter the insurance expiration date.");
+        if (description.isBlank() || description.length() > 300)
 			throw error(400, "Enter a document description of up to 300 characters.");
 		if (file.isEmpty() || file.getSize() > 10L * 1024 * 1024)
 			throw error(400, "Choose a non-empty document up to 10 MB.");
@@ -941,9 +964,9 @@ public class Api {
 		if (db.queryForObject("SELECT COUNT(*) FROM vehicles WHERE id=? AND active=true", Integer.class, id)==0)
 			throw error(404, "Vehicle not found.");
 		db.update("""
-			INSERT INTO vehicle_documents(vehicle_id,uploaded_by,request_id,description,file_name,content_type,content)
-			VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=id
-			""", id, actor.id(), requestId.toString(), description.trim(), name, type, content);
+			INSERT INTO vehicle_documents(vehicle_id,uploaded_by,request_id,description,file_name,content_type,content,is_insurance,expires_on)
+			VALUES(?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=id
+			""", id, actor.id(), requestId.toString(), description.trim(), name, type, content, insurance, expires);
 		return Map.of("uploaded", true);
 	}
 
@@ -952,7 +975,7 @@ public class Api {
 			@RequestParam(defaultValue="0") long before, HttpServletRequest request) {
 		role(user(request), "DISPATCHER");
 		return db.queryForList("""
-			SELECT d.id,d.description,d.file_name AS fileName
+			SELECT d.id,d.description,d.file_name AS fileName,d.is_insurance AS insurance,d.expires_on AS expires
 			FROM vehicle_documents d JOIN vehicles v ON v.id=d.vehicle_id
 			WHERE v.id=? AND v.active=true AND d.id<? ORDER BY d.id DESC LIMIT 11
 			""", id, before > 0 ? before : Long.MAX_VALUE);
@@ -1156,6 +1179,8 @@ public class Api {
 			HttpServletRequest r) {
 		role(user(r), "DISPATCHER");
         lockIdleVehicle(vehicleId);
+        if(Boolean.TRUE.equals(db.queryForObject("SELECT "+FleetValidity.insurance("?")+"<UTC_DATE()",Boolean.class,vehicleId)))
+            throw error(409,"Vehicle insurance expired. Renew the policy or choose another vehicle.");
 		if (db.queryForList("SELECT id FROM users WHERE id=? AND role='DRIVER' AND active=true FOR UPDATE", Long.class, driverId).isEmpty())
 			throw error(404, "Driver not found.");
 		requireIdleDriver(driverId);
@@ -1198,9 +1223,9 @@ public class Api {
 	@GetMapping("/trips/{id}/receipt")
 	public ResponseEntity<byte[]> receipt(@PathVariable long id, @RequestParam(defaultValue = "en") String language,
 			HttpServletRequest r) {
-		User passenger = user(r);
-		role(passenger, "PASSENGER");
-		Trip t = trips.get(id, passenger);
+		User viewer = user(r);
+		role(viewer, "PASSENGER", "DISPATCHER");
+		Trip t = trips.get(id, viewer);
 		if (!t.status().equals("COMPLETED"))
 			throw error(409, "Receipts are available after completion.");
 		boolean fr = "fr".equalsIgnoreCase(language);

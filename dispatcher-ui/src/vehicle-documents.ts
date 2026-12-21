@@ -3,14 +3,14 @@ import { CommonModule } from '@angular/common';
 import { Api } from './api';
 import { I18n } from './i18n';
 
-interface VehicleDocument { id:number; description:string; fileName:string }
+interface VehicleDocument { id:number; insurance?:boolean;expires?:string; description:string; fileName:string }
 
 @Component({
  selector:'vehicle-documents',standalone:true,imports:[CommonModule],
  template:`
    <h3>{{fr?'Documents du véhicule':'Vehicle documents'}}</h3>
    <div *ngFor="let doc of documents">
-     <span><strong>{{doc.description}}</strong><small>{{doc.fileName}}</small></span>
+     <span><strong>{{doc.insurance?(fr?'Assurance du véhicule':'Vehicle insurance'):doc.description}}</strong><small *ngIf="doc.expires">{{fr?'Expiration':'Expires'}} · {{doc.expires}}</small><small>{{doc.fileName}}</small></span>
      <button type="button" class="secondary-action" (click)="download(doc)">{{fr?'Télécharger':'Download'}}</button>
    </div>
    <small *ngIf="!loading && !error && !documents.length">{{fr?'Aucun document enregistré.':'No documents saved.'}}</small>

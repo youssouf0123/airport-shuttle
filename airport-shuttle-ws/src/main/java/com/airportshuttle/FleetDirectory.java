@@ -23,13 +23,13 @@ public class FleetDirectory {
     }
 
     static final Query DRIVERS = new Query(
-        "SELECT u.id,u.name,u.email,u.phone,u.address,u.role,v.display_label AS vehicle,u.active,u.seats,u.luggage_capacity AS luggageCapacity,u.vehicle_id AS vehicleId,v.display_label AS vehicleLabel,(SELECT AVG(score) FROM trip_ratings WHERE driver_id=u.id) AS averageRating,(SELECT COUNT(*) FROM trip_ratings WHERE driver_id=u.id) AS ratingCount,EXISTS(SELECT 1 FROM driver_documents dd WHERE dd.driver_id=u.id) AS hasLicenseDocument,(SELECT file_name FROM driver_documents dd WHERE dd.driver_id=u.id) AS licenseFileName,(SELECT content_type FROM driver_documents dd WHERE dd.driver_id=u.id) AS licenseContentType",
+        "SELECT u.id,u.name,u.email,u.phone,u.address,u.role,v.display_label AS vehicle,u.active,u.seats,u.luggage_capacity AS luggageCapacity,u.vehicle_id AS vehicleId,v.display_label AS vehicleLabel,(SELECT AVG(score) FROM trip_ratings WHERE driver_id=u.id) AS averageRating,(SELECT COUNT(*) FROM trip_ratings WHERE driver_id=u.id) AS ratingCount,EXISTS(SELECT 1 FROM driver_documents dd WHERE dd.driver_id=u.id) AS hasLicenseDocument,(SELECT file_name FROM driver_documents dd WHERE dd.driver_id=u.id) AS licenseFileName,(SELECT content_type FROM driver_documents dd WHERE dd.driver_id=u.id) AS licenseContentType,"+FleetValidity.LICENSE+" AS licenseExpires",
         " FROM users u LEFT JOIN vehicles v ON v.id=u.vehicle_id AND v.active=true WHERE u.role='DRIVER' AND (u.active=true OR u.blocked=true)",
         " ORDER BY u.name,u.id",
         "u.name,u.phone,u.email,v.vehicle_year,v.make,v.model,v.color");
 
     static final Query VEHICLES = new Query(
-        "SELECT v.id,v.vehicle_year AS year,v.make,v.model,v.color,v.doors,v.seatbelts,v.wheelchair_ramp AS wheelchairRamp,v.license_plate AS licensePlate,v.vin,v.engine_type AS engineType,v.mileage,v.active,u.id AS driverId,u.name AS driverName,u.phone AS driverPhone",
+        "SELECT v.id,v.vehicle_year AS year,v.make,v.model,v.color,v.doors,v.seatbelts,v.wheelchair_ramp AS wheelchairRamp,v.license_plate AS licensePlate,v.vin,v.engine_type AS engineType,v.mileage,v.active,u.id AS driverId,u.name AS driverName,u.phone AS driverPhone,"+FleetValidity.insurance("v.id")+" AS insuranceExpires",
         " FROM vehicles v LEFT JOIN users u ON u.vehicle_id=v.id AND u.role='DRIVER' AND u.active=true WHERE v.active=true",
         " ORDER BY v.vehicle_year DESC,v.make,v.model,v.id,u.id",
         "v.vehicle_year,v.make,v.model,v.license_plate,v.vin,v.color,u.name");

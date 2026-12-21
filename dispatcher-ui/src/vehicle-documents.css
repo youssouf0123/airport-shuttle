@@ -35,3 +35,9 @@
 .document-row input[type=file]{overflow:hidden;text-overflow:ellipsis;padding:8px}
 .document-row button{min-height:42px}
 @media(max-width:850px){.document-row{grid-template-columns:minmax(0,1fr)}.document-row button{justify-self:end}}
+
+.license-stack,.document-row.policy{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
+.license-stack input{width:100%;min-width:0}
+.document-row.policy button{justify-self:start}
+.expired,.fleet-record-main small.expired,.assignment-row small.expired{color:#ac293e;font-weight:600}
+:host-context(.dark-mode) small.expired{color:#ffabba}

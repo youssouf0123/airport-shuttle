@@ -1,4 +1,5 @@
-import { Component, inject, computed, signal, effect } from '@angular/core';
+import { SafetyActions } from './safety';
+import { ElementRef, ViewChild, Component, inject, computed, signal, effect } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { IonButton, IonIcon, IonSegment, IonSegmentButton, IonLabel } from '@ionic/angular/standalone';
@@ -6,7 +7,26 @@ import { Api, Trip, PlaceSuggestion, HistoryPage, HistoryTrip, FareQuote, isActi
 import { I18n, TranslatePipe, MoneyPipe, StatusPipe } from './i18n';
 import { TripMap } from './map';
 import { TripDetail } from './trip-detail';
-@Component({selector:'passenger-view',standalone:true,imports:[CommonModule,FormsModule,IonButton,IonIcon,IonSegment,IonSegmentButton,IonLabel,TripMap,TripDetail,TranslatePipe,MoneyPipe,StatusPipe],template:`
+@Component({selector:'passenger-view',styleUrls:['./checkout.css'],standalone:true,imports:[SafetyActions,CommonModule,FormsModule,IonButton,IonIcon,IonSegment,IonSegmentButton,IonLabel,TripMap,TripDetail,TranslatePipe,MoneyPipe,StatusPipe],template:`
+ <dialog #payment class="checkout" aria-labelledby="checkout-title" (cancel)="api.busy() && $event.preventDefault()">
+  <h2 id="checkout-title">{{frPay?'Comment souhaitez-vous payer ?':'How would you like to pay?'}}</h2>
+  <div class="checkout-total"><span>{{frPay?'Total estimé':'Estimated total'}} · {{rideCount}} {{rideCount===1?(frPay?'trajet':'ride'):(frPay?'trajets':'rides')}}</span><strong>{{i18n.formatCfa(total)}}</strong></div>
+  <label *ngFor="let m of methods">
+   <input type="radio" name="checkout-method" [value]="m.id" [(ngModel)]="method" [disabled]="!enabledMethods.includes(m.id)||api.busy()">
+   {{m.id==='CASH'&&frPay?'Espèces':m.label}}
+   <small *ngIf="!enabledMethods.includes(m.id)">{{frPay?'Indisponible':'Unavailable'}}</small>
+  </label>
+  <p *ngIf="method==='CASH'">{{frPay?'Payez le chauffeur en espèces avant le départ de chaque trajet.':'Pay the driver in cash at pickup before each ride starts.'}}</p>
+  <p *ngIf="method!=='CASH'">{{frPay?'Autorisez le paiement sur la page du prestataire. Votre réservation sera envoyée après confirmation.':'Authorize payment on the provider’s page. Your ride will be requested only after payment is verified.'}}</p>
+  <p role="alert" *ngIf="api.error()">{{api.error()}}</p>
+  <div class="checkout-actions"><button type="button" [disabled]="api.busy()" (click)="payment.close()">{{frPay?'Annuler':'Cancel'}}</button>
+  <button class="confirm" type="button" [disabled]="api.busy()||!enabledMethods.includes(method)" (click)="confirmBooking()">{{method==='CASH'?(frPay?'Confirmer les espèces':'Confirm cash'):(frPay?'Continuer le paiement':'Continue to payment')}}</button></div>
+ </dialog>
+ <section class="checkout-notice" *ngIf="checkoutInfo" role="status">
+  {{checkoutInfo}}
+  <a *ngIf="resume" [href]="resume">{{frPay?'Reprendre le paiement':'Resume payment'}}</a>
+  <button *ngIf="pendingId" [disabled]="api.busy()" (click)="verifyPayment()">{{frPay?'Vérifier le paiement':'Check payment'}}</button>
+ </section>
  <div class="page-heading"><div><div class="eyebrow">{{'passenger'|tr|uppercase}}</div><h1>{{'yourNextRide'|tr}}</h1></div><ion-button fill="outline" (click)="notifications()" [disabled]="api.busy()"><ion-icon slot="start" name="notifications-outline" />{{'arrivalAlerts'|tr}}</ion-button></div>
  <ion-segment [value]="tab()" (ionChange)="selectTab($any($event.detail.value))"><ion-segment-button value="book"><ion-label>{{'booking'|tr}}</ion-label></ion-segment-button><ion-segment-button value="live"><ion-label>{{'myRides'|tr}} ({{active().length}})</ion-label></ion-segment-button><ion-segment-button value="history"><ion-label>{{'history'|tr}}</ion-label></ion-segment-button></ion-segment>
  <div class="arrival-notice" *ngFor="let n of unread()"><ion-icon name="notifications-outline" /><span>{{n.message}}</span><button class="icon-button" aria-label="Dismiss arrival alert" (click)="read(n.id)"><ion-icon name="close-outline" /></button></div>
@@ -16,7 +36,12 @@ import { TripDetail } from './trip-detail';
    <p class="field-detail">{{pickup()?.detail}}</p>
    <label>{{'destination'|tr}}<input aria-label="{{'destination'|tr}}" name="destinationSearch" [(ngModel)]="destinationQuery" (ngModelChange)="searchPlaces($event,'destination')" autocomplete="off" required><div class="place-suggestions" *ngIf="focused==='destination' && suggestions.length"><button type="button" *ngFor="let place of suggestions" (click)="choosePlace(place,'destination')">{{place.name}}<small>{{place.detail}}</small></button></div></label>
    <label>{{'bookingPattern'|tr}}<select name="bookingKind" [(ngModel)]="bookingKind"><option value="SINGLE">{{'oneWay'|tr}}</option><option value="ROUND_TRIP">{{'roundTrip'|tr}}</option><option value="RECURRING">{{'recurring'|tr}}</option></select></label>
-   <div class="form-row"><label>{{'flightNumber'|tr}} <span class="optional">{{'optional'|tr}}</span><input name="flight" [(ngModel)]="booking.flight" placeholder="e.g. DL 204" maxlength="20"></label><label>{{'pickupDate'|tr}}<input name="pickupAt" type="datetime-local" [(ngModel)]="pickupAt" [min]="minDate" required></label></div>
+   <div class="form-row"><label>{{'flightNumber'|tr}} <span class="optional">{{'optional'|tr}}</span><input name="flight" [(ngModel)]="booking.flight" placeholder="e.g. DL 204" maxlength="20"></label><div class="pickup-time">
+    <div><label for="pickupAt">{{'pickupDate'|tr}}</label>
+     <button type="button" (click)="useNow()" [attr.aria-pressed]="pickupNow">{{frPay?'Maintenant':'Now'}}</button>
+    </div>
+    <input id="pickupAt" name="pickupAt" type="datetime-local" [ngModel]="pickupAt" (ngModelChange)="schedulePickup($event)" (focus)="editingTime=true" (blur)="editingTime=false" required>
+   </div></div>
    <div class="form-row" *ngIf="bookingKind==='ROUND_TRIP'"><label>{{'returnFlight'|tr}} <span class="optional">{{'optional'|tr}}</span><input name="returnFlight" [(ngModel)]="returnFlight" maxlength="20"></label><label>{{'returnDate'|tr}}<input name="returnAt" type="datetime-local" [(ngModel)]="returnAt" [min]="pickupAt" required></label></div>
    <div class="form-row" *ngIf="bookingKind==='RECURRING'"><label>{{'repeatFrequency'|tr}}<select name="frequency" [(ngModel)]="frequency"><option value="DAILY">{{'daily'|tr}}</option><option value="WEEKLY">{{'weekly'|tr}}</option></select></label><label>{{'repeatUntil'|tr}}<input name="repeatUntil" type="date" [(ngModel)]="repeatUntil" required></label></div>
    <hr><h2>{{'whoComing'|tr}}</h2>
@@ -32,7 +57,7 @@ import { TripDetail } from './trip-detail';
  <ng-container *ngIf="tab()==='live'">
   <div class="trip-workspace" *ngIf="visible().length; else noTrips">
    <aside class="trip-list"><button class="trip-row" *ngFor="let t of visible()" [class.selected]="selected()?.id===t.id" (click)="selectedId.set(t.id)"><div><span class="reference">AS-{{t.id.toString().padStart(4,'0')}}</span><span class="status" [attr.data-status]="t.status">{{t.status|status}}</span></div><strong>{{t.pickup.name}}</strong><span>{{'to'|tr}} {{t.destination.name}}</span><small>{{t.pickupAt | date:'EEE, MMM d · h:mm a'}}</small></button></aside>
-   <section *ngIf="selected() as t" class="selected-trip"><div class="tracking-heading"><div><h2>{{t.viaArrived&&!t.viaCompleted ? ('arrivedAtStop'|tr) : t.status|status}}</h2><p *ngIf="t.etaMinutes !== null && fresh(t) && ['EN_ROUTE','ARRIVING'].includes(t.status)">{{t.etaMinutes}} {{'minutesToPickup'|tr}}</p><p *ngIf="t.locationAt && !fresh(t)">{{'lastLocationAt'|tr}} {{t.locationAt | date:'h:mm a'}}</p><p *ngIf="!t.locationAt">{{t.driverName ? ('locationAppears'|tr) : ('findingDriver'|tr)}}</p></div></div><trip-map [trip]="t" /><trip-detail [trip]="t" [allowCall]="true" /><details class="route-editor passenger-route-editor" *ngIf="canModify(t)"><summary (click)="beginPassengerEdit($event,t)">{{'modifyRide'|tr}}</summary><form ngNativeValidate (ngSubmit)="savePassengerEdit(t)"><label>{{'pickup'|tr}}<select name="passengerPickup" [(ngModel)]="passengerRoute.pickupId"><option *ngFor="let l of api.locations()" [ngValue]="l.id">{{l.name}}</option></select></label><label *ngIf="passengerRoute.stopPosition==='BEFORE_DESTINATION'">{{'destination'|tr}}<select name="passengerDestination" [(ngModel)]="passengerRoute.destinationId"><option *ngFor="let l of api.locations()" [ngValue]="l.id">{{l.name}}</option></select></label><label>{{'stopPlacement'|tr}}<select name="stopPlacement" [ngModel]="passengerRoute.stopPosition" (ngModelChange)="setStopPosition($event)"><option value="BEFORE_DESTINATION">{{'stopBeforeDestination'|tr}}</option><option value="AFTER_DESTINATION">{{'stopAfterDestination'|tr}}</option></select></label><label>{{passengerRoute.stopPosition==='AFTER_DESTINATION' ? ('newDestination'|tr) : ('extraStop'|tr)}}<select name="stopLocation" [(ngModel)]="passengerRoute.stopLocationId"><option [ngValue]="null">{{'noExtraStop'|tr}}</option><option *ngFor="let l of stopLocations(t)" [ngValue]="l.id">{{l.name}}</option></select></label><p class="muted">{{passengerRoute.stopPosition==='AFTER_DESTINATION' ? ('stopAfterHint'|tr) : ('stopBeforeHint'|tr)}}</p><label>{{'pickupNotes'|tr}}<textarea name="passengerNotes" [(ngModel)]="passengerRoute.notes" maxlength="500" rows="2"></textarea></label><section class="route-preview" *ngIf="routePreview as q"><ng-container *ngIf="q.key===previewKey(t)">
+   <section *ngIf="selected() as t" class="selected-trip"><div class="tracking-heading"><div><h2>{{t.viaArrived&&!t.viaCompleted ? ('arrivedAtStop'|tr) : t.status|status}}</h2><p *ngIf="t.etaMinutes !== null && fresh(t) && ['EN_ROUTE','ARRIVING'].includes(t.status)">{{t.etaMinutes}} {{'minutesToPickup'|tr}}</p><p *ngIf="t.locationAt && !fresh(t)">{{'lastLocationAt'|tr}} {{t.locationAt | date:'h:mm a'}}</p><p *ngIf="!t.locationAt">{{t.driverName ? ('locationAppears'|tr) : ('findingDriver'|tr)}}</p></div></div><div class="checkout-notice" *ngIf="t.paymentMethod==='CASH'">{{frPay?'Espèces':'Cash'}} · {{(t.balanceXof??t.fareXof)>0?(frPay?'À payer au chauffeur avant le départ':'Pay the driver before departure'):(frPay?'Paiement reçu':'Payment received')}}</div><ride-actions *ngIf="['ACCEPTED','EN_ROUTE','ARRIVING','BOARDING','IN_TRANSIT'].includes(t.status)" [tripId]="t.id"/><trip-map [trip]="t" /><trip-detail [trip]="t" [allowCall]="true" /><details class="route-editor passenger-route-editor" *ngIf="canModify(t)"><summary (click)="beginPassengerEdit($event,t)">{{'modifyRide'|tr}}</summary><form ngNativeValidate (ngSubmit)="savePassengerEdit(t)"><label>{{'pickup'|tr}}<select name="passengerPickup" [(ngModel)]="passengerRoute.pickupId"><option *ngFor="let l of api.locations()" [ngValue]="l.id">{{l.name}}</option></select></label><label *ngIf="passengerRoute.stopPosition==='BEFORE_DESTINATION'">{{'destination'|tr}}<select name="passengerDestination" [(ngModel)]="passengerRoute.destinationId"><option *ngFor="let l of api.locations()" [ngValue]="l.id">{{l.name}}</option></select></label><label>{{'stopPlacement'|tr}}<select name="stopPlacement" [ngModel]="passengerRoute.stopPosition" (ngModelChange)="setStopPosition($event)"><option value="BEFORE_DESTINATION">{{'stopBeforeDestination'|tr}}</option><option value="AFTER_DESTINATION">{{'stopAfterDestination'|tr}}</option></select></label><label>{{passengerRoute.stopPosition==='AFTER_DESTINATION' ? ('newDestination'|tr) : ('extraStop'|tr)}}<select name="stopLocation" [(ngModel)]="passengerRoute.stopLocationId"><option [ngValue]="null">{{'noExtraStop'|tr}}</option><option *ngFor="let l of stopLocations(t)" [ngValue]="l.id">{{l.name}}</option></select></label><p class="muted">{{passengerRoute.stopPosition==='AFTER_DESTINATION' ? ('stopAfterHint'|tr) : ('stopBeforeHint'|tr)}}</p><label>{{'pickupNotes'|tr}}<textarea name="passengerNotes" [(ngModel)]="passengerRoute.notes" maxlength="500" rows="2"></textarea></label><section class="route-preview" *ngIf="routePreview as q"><ng-container *ngIf="q.key===previewKey(t)">
  <div><strong>{{i18n.language()==='fr'?'Actuel':'Current'}}</strong><p>{{t.pickup.name}} → {{t.via?t.via.name+' → ':''}}{{t.destination.name}}</p><span>{{t.distanceKm|number:'1.0-2'}} km · {{i18n.formatCfa(t.fareXof)}}</span></div>
  <div><strong>{{i18n.language()==='fr'?'Proposé':'Proposed'}}</strong><p>{{proposedRoute()}}</p><span>{{q.distanceKm|number:'1.0-2'}} km · {{i18n.formatCfa(q.xofAmount)}}</span></div>
  </ng-container></section><ion-button type="submit" [disabled]="api.busy()">{{routePreview?.key===previewKey(t)?('saveChanges'|tr):(i18n.language()==='fr'?'Aperçu du trajet':'Preview route')}}</ion-button></form></details><button class="view-receipt-button" type="button" (click)="receiptTrip=t">{{'viewFareDetails'|tr}}<ion-icon name="receipt-outline"/></button>
@@ -64,7 +89,17 @@ export class Passenger {
      .filter(t=>t.id===original.id).reduce((latest,t)=>t.version>latest.version?t:latest);
  }
  receiptDownloading=false;private quoteRequest=0;
- minDate=this.localDate(new Date(Date.now()+120000));pickupAt=this.localDate(new Date(Date.now()+3600000));
+ pickupNow=true;
+ editingTime=false;
+ pickupAt=this.localDate(new Date());
+ private pickupClock=setInterval(()=>{
+  if(this.pickupNow&&!this.editingTime)this.pickupAt=this.localDate(new Date());
+ },10000);
+ useNow(){this.pickupNow=true;this.pickupAt=this.localDate(new Date())}
+ schedulePickup(value:string){
+  this.pickupAt=value;
+  this.pickupNow=value===this.localDate(new Date());
+ }
  active=computed(()=>this.api.trips().filter(isActive));unread=computed(()=>this.api.notices().filter(n=>!n.readAt));
  visible=computed(()=>this.api.trips().filter(t=>this.tab()==='history'?!isActive(t):isActive(t)));
  selected=computed<Trip|null>(()=>this.visible().find(t=>t.id===this.selectedId())||this.visible()[0]||null);
@@ -123,16 +158,97 @@ export class Passenger {
    const confirmed={...payload,expectedCents:this.routePreview.usdCents,expectedXof:this.routePreview.xofAmount};
    this.routePreview=null;
    const saved=await this.api.act(async()=>{const updated=await this.api.request<Trip>('/trips/'+t.id+'/route','PUT',confirmed);result.trip=updated;this.passengerRoute={pickupId:updated.pickup.id,destinationId:updated.destination.id,viaId:updated.via?.id||null,stopLocationId:updated.via?.id||null,stopPosition:'BEFORE_DESTINATION',notes:updated.notes,version:updated.version}},'Ride updated and fare recalculated.');if(saved&&result.trip){const latest=result.trip;this.api.trips.update(items=>items.map(item=>item.id===latest.id?latest:item))}}
+ @ViewChild('payment') payment!:ElementRef<HTMLDialogElement>;
+ get frPay(){return this.i18n.language()==='fr'}
+ methods=[{id:'CASH',label:'Cash'},{id:'ORANGE_MONEY',label:'Orange Money'},{id:'MOOV_MONEY',label:'Moov Money'},{id:'WAVE',label:'Wave'}];
+ method='CASH';enabledMethods=['CASH'];rideCount=1;total=0;checkoutInfo='';resume='';pendingId='';
+ private opening=false;
+ private checkoutKey(){return 'checkout-'+this.api.user()?.id}
+ ngOnInit(){
+  const url=new URL(location.href);
+  const checkout=url.searchParams.get('checkout');
+  if(checkout){
+   for(const name of ['checkout','token','cancelled'])url.searchParams.delete(name);
+   history.replaceState(history.state,'',url);
+  }
+  this.pendingId=(checkout&&/^[a-f0-9-]{36}$/i.test(checkout)?checkout:null)||sessionStorage.getItem(this.checkoutKey())||'';
+  if(this.pendingId)void this.verifyPayment();
+ }
+ private finish(id:number){
+  this.pendingBooking=undefined;
+  sessionStorage.removeItem('shuttle-pending-booking:'+this.api.user()?.id);
+  sessionStorage.removeItem(this.checkoutKey());
+  this.pendingId=this.checkoutInfo=this.resume='';
+  this.selectedId.set(id);
+  this.tab.set('live');
+  this.useNow();
+  this.returnAt='';
+ }
+ private handleCheckout(data:{id:string,state:string,url?:string,tripId?:number},redirect=false){
+  if(data.state==='PAID'&&data.tripId){this.finish(data.tripId);return}
+  this.pendingId=data.id;
+  sessionStorage.setItem(this.checkoutKey(),this.pendingId);
+  this.resume=data.url||'';
+  if(data.state==='FAILED'){
+   this.checkoutInfo=this.frPay?'Paiement non effectué. Aucun trajet demandé.':'Payment failed. No ride was requested.';
+   this.pendingId='';this.pendingBooking=undefined;
+   sessionStorage.removeItem(this.checkoutKey());
+   sessionStorage.removeItem('shuttle-pending-booking:'+this.api.user()?.id);
+  }else if(data.state==='REVIEW'){
+   this.checkoutInfo=(this.frPay?'Contactez la répartition avant de repayer. Référence ':'Contact dispatch before paying again. Reference ')+data.id;
+  }else{
+   this.checkoutInfo=this.frPay?'En attente de confirmation du paiement.':'Waiting for payment confirmation. No ride has been dispatched yet.';
+   if(redirect&&this.resume)location.assign(this.resume);
+  }
+ }
+ async verifyPayment(){
+  if(!this.pendingId)return;
+  this.checkoutInfo=this.frPay?'Vérification du paiement…':'Checking payment…';
+  const ok=await this.api.act(async()=>{
+   this.handleCheckout(await this.api.request('/payment/checkouts/'+encodeURIComponent(this.pendingId)+'/verify','POST'));
+  },'');
+  if(!ok){
+   this.checkoutInfo=this.api.error();
+   if(this.pendingId!==sessionStorage.getItem(this.checkoutKey()))this.pendingId='';
+  }
+ }
  async book(){
+  if(this.opening||this.api.busy())return;
+  if(this.pendingId){await this.verifyPayment();return}
+  if(!this.booking.pickupId||!this.booking.destinationId||this.booking.pickupId===this.booking.destinationId){
+   this.api.error.set(this.i18n.text('chooseDifferentLocations'));return;
+  }
+  this.opening=true;this.api.error.set('');
+  try{
+   const rides=this.makeBookings();
+   if(rides.some(b=>b.pickupAt!==null&&Date.parse(b.pickupAt)<Date.now()+60000))throw new Error(this.frPay?'Choisissez une heure de départ future.':'Choose a pickup time at least a minute from now.');
+   if(rides.length>30)throw new Error(this.i18n.text('recurrenceLimit'));
+   const [available,pref]=await Promise.all([this.api.request<string[]>('/payment/methods'),this.api.request<{provider:string}>('/payment/preference')]);
+   this.enabledMethods=['CASH',...available];
+   this.method=available.includes(pref.provider)?pref.provider:'CASH';
+   await this.refreshFareQuote();
+   const quote=this.fareQuote();
+   if(!quote)throw new Error(this.i18n.text('couldNotLoad'));
+   this.rideCount=rides.length;
+   this.total=quote.xofAmount*rides.length;
+   if(this.bookingKind==='ROUND_TRIP'){
+    const back=await this.api.request<FareQuote>('/fares/quote?pickupId='+rides[1].pickupId+'&destinationId='+rides[1].destinationId+'&rideType='+this.booking.rideType);
+    this.total=quote.xofAmount+back.xofAmount;
+   }
+   this.payment.nativeElement.showModal();
+  }catch(e){this.api.error.set(e instanceof Error?e.message:this.i18n.text('couldNotLoad'))}
+  finally{this.opening=false}
+ }
+ async confirmBooking(){
   const account=this.api.user()?.id;
   if(!account||this.api.busy())return;
   if(!this.booking.pickupId||!this.booking.destinationId||this.booking.pickupId===this.booking.destinationId){
    this.api.error.set(this.i18n.text('chooseDifferentLocations'));return;
   }
   await this.api.act(async()=>{
-   const bookings=this.makeBookings();
+   const bookings=this.makeBookings().map(b=>({...b,paymentMethod:this.method}));
    if(bookings.length>30)throw new Error(this.i18n.text('recurrenceLimit'));
-   if(bookings.some(b=>Date.parse(b.pickupAt)>Date.now()+180*86400000))throw new Error(this.i18n.text('bookingWindowLimit'));
+   if(bookings.some(b=>b.pickupAt!==null&&Date.parse(b.pickupAt)>Date.now()+180*86400000))throw new Error(this.i18n.text('bookingWindowLimit'));
    const kind=this.bookingKind, frequency=kind==='RECURRING'?this.frequency:'NONE';
    // Persist only a digest and random keys, never addresses or pickup notes.
    const bytes=new TextEncoder().encode(JSON.stringify({account,kind,frequency,bookings}));
@@ -145,23 +261,25 @@ export class Passenger {
      ?pending.keys:bookings.map(()=>crypto.randomUUID());
    this.pendingBooking={fingerprint,keys};
    try{sessionStorage.setItem(storageKey,JSON.stringify(this.pendingBooking))}catch{}
-   const trips=await this.api.request<Trip[]>('/trips/series','POST',{
-    kind,frequency,bookings:bookings.map((booking,i)=>({...booking,requestKey:keys[i]}))
-   });
-   this.pendingBooking=undefined;
-   try{sessionStorage.removeItem(storageKey)}catch{}
-   if(trips[0])this.selectedId.set(trips[0].id);
-   this.tab.set('live');
-  },'Ride requested. Dispatch will assign your driver.');
+   const series={kind,frequency,bookings:bookings.map((booking,i)=>({...booking,requestKey:keys[i]}))};
+   if(this.method==='CASH'){
+    const trips=await this.api.request<Trip[]>('/trips/series','POST',series);
+    this.finish(trips[0].id);
+   }else{
+    this.handleCheckout(await this.api.request('/payment/checkouts','POST',{series,amountXof:this.total}),true);
+   }
+   this.payment.nativeElement.close();
+  },this.method==='CASH'?this.i18n.text('rideRequested'):'');
  }
  ngOnDestroy(){
+  clearInterval(this.pickupClock);
   clearTimeout(this.searchTimer);
   clearTimeout(this.historyTimer);
   this.historyRequestId++;
   this.quoteRequest++;
   this.placeRequest++;
  }
- private makeBookings(){const start=new Date(this.pickupAt);const times:Date[]=[start];if(this.bookingKind==='ROUND_TRIP'){if(!this.returnAt||new Date(this.returnAt)<=start)throw new Error(this.i18n.text('returnDateInvalid'));times.push(new Date(this.returnAt))}else if(this.bookingKind==='RECURRING'){if(!this.repeatUntil)throw new Error(this.i18n.text('chooseRepeatEnd'));const end=new Date(this.repeatUntil+'T23:59:59');if(end<start)throw new Error(this.i18n.text('chooseRepeatEnd'));const increment=this.frequency==='DAILY'?1:7;for(let date=new Date(start.getTime()+increment*86400000);date<=end&&times.length<31;date=new Date(date.getTime()+increment*86400000))times.push(date)}return times.map((date,index)=>({...this.booking,flight:this.bookingKind==='ROUND_TRIP'&&index===1?this.returnFlight:this.booking.flight,pickupId:this.bookingKind==='ROUND_TRIP'&&index===1?this.booking.destinationId:this.booking.pickupId,destinationId:this.bookingKind==='ROUND_TRIP'&&index===1?this.booking.pickupId:this.booking.destinationId,pickupAt:date.toISOString()}))}
+ private makeBookings(){const start=this.pickupNow?new Date():new Date(this.pickupAt);start.setSeconds(0,0);const times:Date[]=[start];if(this.bookingKind==='ROUND_TRIP'){if(!this.returnAt||new Date(this.returnAt)<=start)throw new Error(this.i18n.text('returnDateInvalid'));times.push(new Date(this.returnAt))}else if(this.bookingKind==='RECURRING'){if(!this.repeatUntil)throw new Error(this.i18n.text('chooseRepeatEnd'));const end=new Date(this.repeatUntil+'T23:59:59');if(end<start)throw new Error(this.i18n.text('chooseRepeatEnd'));const increment=this.frequency==='DAILY'?1:7;for(let date=new Date(start.getTime()+increment*86400000);date<=end&&times.length<31;date=new Date(date.getTime()+increment*86400000))times.push(date)}return times.map((date,index)=>({...this.booking,flight:this.bookingKind==='ROUND_TRIP'&&index===1?this.returnFlight:this.booking.flight,pickupId:this.bookingKind==='ROUND_TRIP'&&index===1?this.booking.destinationId:this.booking.pickupId,destinationId:this.bookingKind==='ROUND_TRIP'&&index===1?this.booking.pickupId:this.booking.destinationId,pickupAt:this.pickupNow&&index===0?null:date.toISOString(),...(this.pickupNow&&index===0?{pickupNow:true}:{})}))}
  cancellable(t:Trip){return !['BOARDING','IN_TRANSIT','COMPLETED','CANCELLED'].includes(t.status)}
  cancel(t:Trip){this.cancelTarget=t}
  async confirmCancel(){const t=this.cancelTarget;if(!t)return;this.cancelTarget=null;await this.api.act(()=>this.api.request('/trips/'+t.id+'/status','PUT',{status:'CANCELLED',version:t.version}),'Ride cancelled.')}

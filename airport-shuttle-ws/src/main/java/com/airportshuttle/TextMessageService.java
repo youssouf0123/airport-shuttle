@@ -34,16 +34,45 @@ public class TextMessageService {
 			db.update("INSERT INTO sms_outbox(trip_id,phone,message) VALUES(?,?,?)",tripId,phone,message);
 	}
 
-	@Scheduled(fixedDelay=15000)
+    @Value("${TWILIO_WHATSAPP_FROM:}") private String whatsappFrom;
+    @Value("${TWILIO_WHATSAPP_SAFETY_TEMPLATE:}") private String template;
+    @Value("${WHATSAPP_ENABLED:false}") private boolean whatsappEnabled;
+
+    boolean whatsappConfigured(){
+        return whatsappEnabled&&!accountSid.isBlank()&&!authToken.isBlank()&&!whatsappFrom.isBlank()&&!template.isBlank();
+    }
+    void enqueueSafety(long trip,long link,Long incident,String phone,boolean whatsapp,String title,
+                       String name,String vehicle,String location,String url){
+        String sql="INSERT INTO sms_outbox(trip_id,safety_link,incident_id,phone,channel,message) VALUES(?,?,?,?,?,?)";
+        if(configured())db.update(sql,trip,link,incident,phone,"SMS",
+            "Airport Shuttle · "+title+" · "+name+" · "+vehicle+" · "+location+" · "+url);
+        if(whatsapp && whatsappConfigured()){
+            var fields=Map.of("1",title,"2",name,"3",vehicle.strip(),"4",location,"5",url);
+            db.update(sql,trip,link,incident,phone,"WHATSAPP",new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(fields).toString());
+        }
+    }
+
+	@Scheduled(fixedDelay=3000)
 	public void deliver() {
-		if(!configured())return;
+		if(!configured()&&!whatsappConfigured())return;
+        db.update("""
+            UPDATE sms_outbox s JOIN ride_links l ON l.id=s.safety_link
+            SET s.status='CANCELLED',s.message='[revoked]' WHERE s.status='PENDING'
+              AND (l.revoked_at IS NOT NULL OR l.expires_at<=NOW())
+            """);
+        db.update("UPDATE sms_outbox SET message='[redacted]' WHERE safety_link IS NOT NULL AND status IN ('ACCEPTED','FAILED','UNKNOWN') AND message<>'[redacted]'");
 		// A lost response may mean the provider accepted the message. Flag it for review.
 		db.update("UPDATE sms_outbox SET status='UNKNOWN' WHERE status='SENDING' AND available_at<NOW()");
-		for(var row:db.queryForList("SELECT id,phone,message,attempts FROM sms_outbox WHERE status='PENDING' AND available_at<=NOW() ORDER BY id LIMIT 10")) {
+		for(var row:db.queryForList("SELECT id,phone,message,attempts,channel FROM sms_outbox WHERE status='PENDING' AND available_at<=NOW() AND ((channel='SMS' AND ?) OR (channel='WHATSAPP' AND ?)) ORDER BY incident_id IS NOT NULL DESC,id LIMIT 10",configured(),whatsappConfigured())) {
 			Object id=row.get("id");
 			if(db.update("UPDATE sms_outbox SET status='SENDING',attempts=attempts+1,available_at=DATE_ADD(NOW(), INTERVAL 2 MINUTE) WHERE id=? AND status='PENDING' AND available_at<=NOW()",id)!=1)continue;
 			var body=new LinkedMultiValueMap<String,String>();
-			body.add("To",row.get("phone").toString());body.add("From",from);body.add("Body",row.get("message").toString());
+			if("WHATSAPP".equals(row.get("channel"))){
+                body.add("To","whatsapp:"+row.get("phone"));body.add("From","whatsapp:"+whatsappFrom);
+                body.add("ContentSid",template);body.add("ContentVariables",row.get("message").toString());
+            }else{
+                body.add("To",row.get("phone").toString());body.add("From",from);body.add("Body",row.get("message").toString());
+            }
 			try {
 				var result=client.post().uri("/2010-04-01/Accounts/{sid}/Messages.json",accountSid)
 					.headers(h->h.setBasicAuth(accountSid,authToken)).contentType(MediaType.APPLICATION_FORM_URLENCODED)

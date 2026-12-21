@@ -11,6 +11,7 @@ import { TranslatePipe, MoneyPipe, StatusPipe } from './i18n';
  <div class="driver-info" *ngIf="t.driverName"><ion-icon name="car-outline" /><div><strong>{{t.driverName}}</strong><span>{{t.vehicle}}</span></div></div>
  <p class="note" *ngIf="t.notes"><strong>{{'passengerNote'|tr}}</strong>{{t.notes}}</p><p class="note" *ngIf="t.dispatchNotes"><strong>{{'dispatchNote'|tr}}</strong>{{t.dispatchNotes}}</p>
  <div class="fare"><span>{{'estimatedFare'|tr}}</span><strong>{{t.fareCents | money:t.fareXof}}</strong></div>
+ <ng-content/>
  <details class="activity" (toggle)="loadEvents($event)"><summary>{{'tripActivity'|tr}}</summary><p *ngIf="eventError()">{{'couldNotLoad'|tr}}</p><ol><li *ngFor="let e of events()"><strong>{{e.detail}}</strong><small>{{e.createdAt | date:'MMM d, h:mm a'}} · {{e.actor}}</small></li></ol></details>
  </ng-container>`})
  export class TripDetail implements OnChanges,OnInit,OnDestroy {

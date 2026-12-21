@@ -1,0 +1,21 @@
+<details class="contacts">
+ <summary>{{fr?'Contacts d’urgence':'Emergency contacts'}}</summary>
+ <form *ngIf="data as d" ngNativeValidate (ngSubmit)="save()" (input)="saved=false">
+  <p>{{fr?'Prévenez vos proches en cas de SOS. Ajoutez uniquement des personnes qui ont accepté de recevoir ces messages.':'Notify trusted people when you send an SOS. Only add people who agreed to receive these messages.'}}</p>
+  <fieldset *ngFor="let c of d.contacts;index as i" [disabled]="busy">
+   <legend>{{fr?'Proche':'Contact'}} {{i+1}}</legend>
+   <label>{{fr?'Nom':'Name'}}<input required maxlength="80" [(ngModel)]="c.name" name="name{{i}}"></label>
+   <label>{{fr?'Téléphone':'Phone'}}<input type="tel" required placeholder="+223 …" maxlength="28" [(ngModel)]="c.phone" name="phone{{i}}"></label>
+   <label>{{fr?'Lien de parenté':'Relationship'}}<input maxlength="60" [(ngModel)]="c.relationship" name="relation{{i}}"></label>
+   <label class="choice" *ngIf="d.whatsapp"><input type="checkbox" [(ngModel)]="c.whatsapp" name="wa{{i}}">{{fr?'WhatsApp autorisé':'WhatsApp opted in'}}</label>
+   <button type="button" class="outline" (click)="d.contacts.splice(i,1);saved=false;d.autoShare=d.contacts.length ? d.autoShare : false">{{fr?'Retirer':'Remove'}}</button>
+  </fieldset>
+  <button class="outline" type="button" *ngIf="d.contacts.length<5" [disabled]="busy" (click)="saved=false;d.contacts.push({name:'',phone:'',relationship:'',whatsapp:false})">+ {{fr?'Ajouter un contact':'Add contact'}}</button>
+  <label class="choice"><input name="auto" type="checkbox" [(ngModel)]="d.autoShare" [disabled]="busy||!d.contacts.length||(!d.sms&&!d.whatsapp&&!d.autoShare)">{{fr?'Partager chaque course dès son acceptation':'Automatically share every ride on acceptance'}}</label>
+  <p *ngIf="!d.sms">{{fr?'SMS non configurés.':'SMS is not configured.'}} {{!d.whatsapp?(fr?'Aucun envoi automatique. Le SOS reste disponible pour la répartition.':'Automatic messages are unavailable. SOS still alerts dispatch.'):''}}</p>
+  <small>{{fr?'Modifier vos contacts désactive les liens automatiques et SOS existants.':'Changing contacts revokes existing automatic and SOS links.'}}</small>
+  <button class="save" [disabled]="busy">{{fr?'Enregistrer':'Save contacts'}}</button>
+  <strong *ngIf="saved" role="status">{{fr?'Contacts enregistrés':'Contacts saved'}}</strong>
+ </form>
+ <p *ngIf="error" role="alert">{{error}}</p>
+</details>

@@ -16,6 +16,7 @@ test('passenger booking -> dispatch route -> driver GPS -> arrival -> receipt',a
  await expect.poll(()=>passenger.locator('.leaflet-tile-loaded').count()).toBeGreaterThan(0);
  await passenger.screenshot({path:info.outputPath('passenger-booking-desktop.png'),fullPage:true});
  await passenger.getByRole('button',{name:'Request Ride',exact:true}).click();
+ await passenger.getByRole('button',{name:'Confirm cash'}).click();
  await expect(passenger.getByRole('status')).toContainText('Ride requested');
  const trips=await api(pctx,'/trips');const trip=trips.sort((a:any,b:any)=>b.id-a.id)[0];
  await login(driver,'driver','driver');
@@ -50,7 +51,12 @@ test('passenger booking -> dispatch route -> driver GPS -> arrival -> receipt',a
  await passenger.setViewportSize({width:390,height:844});await noOverflow(passenger);await passenger.screenshot({path:info.outputPath('passenger-live-mobile.png'),fullPage:true});
  await driver.setViewportSize({width:390,height:844});await noOverflow(driver);await driver.screenshot({path:info.outputPath('driver-mobile.png'),fullPage:true});
  await dispatch.setViewportSize({width:390,height:844});await noOverflow(dispatch);await dispatch.screenshot({path:info.outputPath('dispatcher-mobile.png'),fullPage:true});
- for(const label of ['Mark arriving','Start boarding','Start journey','Complete trip']){await driver.getByRole('button',{name:label,exact:true}).click();await expect(driver.getByRole('button',{name:label,exact:true})).toHaveCount(0)}
+ for(const label of ['Mark arriving','Start boarding','Start journey','Complete trip']){
+  if(label==='Start journey'){
+   await driver.getByRole('button',{name:'Confirm cash received'}).click();
+   await driver.getByRole('dialog').getByRole('button',{name:'Yes'}).click();
+  }
+  await driver.getByRole('button',{name:label,exact:true}).click();await expect(driver.getByRole('button',{name:label,exact:true})).toHaveCount(0)}
  await passenger.locator('ion-segment-button[value="history"]').click();
  await passenger.locator('.trip-row').filter({hasText:'AS-'+trip.id.toString().padStart(4,'0')}).click();
  const download=passenger.waitForEvent('download');await passenger.getByRole('link',{name:'Download receipt'}).click();expect((await download).suggestedFilename()).toBe('shuttle-'+trip.id+'-receipt.txt');
@@ -79,7 +85,7 @@ test('two dispatchers cannot overwrite the same assignment',async({browser})=>{
  const driverId=(await api(operator,'/auth/me')).id;
  const p=await browser.newContext(),a=await browser.newContext(),b=await browser.newContext();
  for(const [ctx,email] of [[p,'passenger'],[a,'dispatch'],[b,'dispatch']] as const)await api(ctx,'/auth/login','POST',{email:email+'@shuttle.local',password});
- const trip=await api(p,'/trips','POST',{pickupId:4,destinationId:1,flight:'CONCURRENT',pickupAt:new Date(Date.now()+5*86400000).toISOString(),passengers:1,bags:1,notes:'',requestKey:crypto.randomUUID()});
+ const trip=await api(p,'/trips','POST',{pickupId:4,destinationId:1,paymentMethod:'CASH',flight:'CONCURRENT',pickupAt:new Date(Date.now()+5*86400000).toISOString(),passengers:1,bags:1,notes:'',requestKey:crypto.randomUUID()});
  const responses=await Promise.all([a.request.put('/api/trips/'+trip.id+'/assignment',{headers:{'X-Shuttle-Request':'1'},data:{driverId,version:0}}),b.request.put('/api/trips/'+trip.id+'/assignment',{headers:{'X-Shuttle-Request':'1'},data:{driverId,version:0}})]);
  expect(responses.map(r=>r.status()).sort()).toEqual([200,409]);const updated=await api(a,'/trips/'+trip.id);await api(a,'/trips/'+trip.id+'/status','PUT',{status:'CANCELLED',version:updated.version});await p.close();await a.close();await b.close();await operator.close();
 });
@@ -118,8 +124,9 @@ test('retry after losing a confirmed booking response preserves the ride ID',asy
  });
  const request=page.locator('form.booking-form ion-button[type=submit]');
  await request.click();
+ const confirm=page.getByRole("button",{name:"Confirm cash"});await confirm.click();
  await expect.poll(()=>ids.length,{timeout:20000}).toBe(1);
- await request.click();
+ await confirm.click();
  await expect.poll(()=>ids.length).toBe(2);
  expect(ids[1]).toEqual(ids[0]);
 });

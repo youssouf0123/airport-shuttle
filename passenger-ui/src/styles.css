@@ -54,3 +54,10 @@ body ion-app{height:auto;max-height:none;contain:none!important}
 .route-preview { display:grid; grid-template-columns:repeat(auto-fit,minmax(12rem,1fr)); gap:1rem; }
 .route-preview > div { border-inline-start:3px solid var(--ion-color-primary); padding-inline-start:.75rem; }
 .route-preview p { margin:.35rem 0; }
+
+.booking-form .pickup-time{min-width:0}
+.booking-form .pickup-time>div{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.booking-form .pickup-time label{margin:0}
+.booking-form .pickup-time button{font:inherit;font-size:12px;font-weight:700;border:1px solid currentColor;color:inherit;background:transparent;padding:4px 9px;border-radius:14px;cursor:pointer}
+.booking-form .pickup-time button[aria-pressed=true]{background:#08735f;color:white;border-color:#08735f}
+.booking-form .pickup-time input{width:100%;min-width:0;margin-top:6px}

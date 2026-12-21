@@ -86,7 +86,8 @@ public class Operations extends OncePerRequestFilter {
         try {
             var payments=db.queryForMap("""
                 SELECT (SELECT COUNT(*) FROM trip_transactions WHERE status='FAILED' AND created_at>=NOW()-INTERVAL 15 MINUTE) AS failed,
-                       (SELECT COUNT(*) FROM trip_transactions WHERE status='PENDING' AND created_at<NOW()-INTERVAL 1 HOUR) AS stalled
+                       (SELECT COUNT(*) FROM trip_transactions WHERE status='PENDING' AND created_at<NOW()-INTERVAL 1 HOUR)
+                       + (SELECT COUNT(*) FROM ride_checkouts WHERE state='REVIEW' OR (state IN ('PENDING','CREATING') AND created_at<NOW()-INTERVAL 1 HOUR)) AS stalled
                 """);
             failedPayments=((Number)payments.get("failed")).longValue();
             stalledPayments=((Number)payments.get("stalled")).longValue();
