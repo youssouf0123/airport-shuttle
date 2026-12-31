@@ -13,7 +13,7 @@
         <div class="fleet-form-heading">
           <h2>{{form.id?(fr?'Modifier la fiche':'Edit staff member'):(fr?'Ajouter un membre':'Add staff member')}}</h2>
         </div>
-        <p class="muted">{{fr?'Cette fiche ne donne aucun accès à l’application.':'Staff records do not grant sign-in access.'}}</p>
+        <p class="muted">{{fr?'Un mot de passe facultatif permet de créer un accès répartiteur.':'Set an optional password to create a dispatcher login.'}}</p>
         <div class="form-row">
           <label>{{'firstName'|tr}}<input name="firstName" required maxlength="50" [(ngModel)]="form.firstName"></label>
           <label>{{'lastName'|tr}}<input name="lastName" required maxlength="50" [(ngModel)]="form.lastName"></label>
@@ -31,8 +31,12 @@
         </div>
         <div class="form-row">
           <label>{{'phone'|tr}}<input type="tel" name="phone" maxlength="30" [(ngModel)]="form.phone"></label>
-          <label>{{'email'|tr}}<input type="email" name="email" maxlength="190" [(ngModel)]="form.email"></label>
+          <label>{{'email'|tr}}<input type="email" name="email" [required]="!!form.password||!!form.hasLogin" maxlength="190" [(ngModel)]="form.email"></label>
         </div>
+        <label>{{fr?'Mot de passe répartiteur':'Dispatcher password'}} <span class="optional">{{fr?'(facultatif)':'(optional)'}}</span>
+          <input type="password" name="password" [(ngModel)]="form.password" minlength="10" maxlength="72" autocomplete="new-password">
+          <small *ngIf="form.hasLogin">{{fr?'Laisser vide pour conserver le mot de passe actuel.':'Leave blank to keep the current password.'}}</small>
+        </label>
         <label *ngIf="form.id" class="checkbox-label"><input type="checkbox" name="active" [(ngModel)]="form.active">{{fr?'En activité':'Active staff member'}}</label>
         <div class="fleet-form-actions">
           <button class="primary-action" type="submit">{{saving?('saving'|tr):form.id?(fr?'Enregistrer':'Save changes'):(fr?'Ajouter':'Add staff member')}}</button>
@@ -51,10 +55,12 @@
         <span class="fleet-record-icon"><ion-icon name="person-outline"/></span>
         <span class="fleet-record-main">
           <strong>{{m.firstName}} {{m.lastName}}</strong>
-          <small>{{m.title || label(m.position)}}{{m.active?'':(fr?' · Inactif':' · Inactive')}}</small>
-          <small *ngIf="m.phone">{{m.phone}}</small><small *ngIf="m.email">{{m.email}}</small>
+          <small>{{m.title || label(m.position)}}</small>
+          <small class="driver-status" [class.blocked-status]="!m.active">{{m.active?(fr?'Actif':'Active'):(fr?'Bloqué':'Blocked')}}</small><small *ngIf="m.hasLogin">{{fr?'Accès répartiteur':'Dispatcher login'}}</small><small *ngIf="m.phone">{{m.phone}}</small><small *ngIf="m.email">{{m.email}}</small>
         </span>
         <button class="icon-button" type="button" [disabled]="saving" [attr.aria-label]="(fr?'Modifier ':'Edit ')+m.firstName+' '+m.lastName" (click)="edit(m)"><ion-icon name="create-outline"/></button>
+        <button type="button" class="text-button compact-button block-action" [disabled]="saving" (click)="pendingAction={member:m,action:'status'}">{{(m.active?'blockDriver':'unblockDriver')|tr}}</button>
+        <button type="button" class="icon-button danger-text" [disabled]="saving" [attr.aria-label]="fr?'Supprimer':'Delete staff member'" (click)="pendingAction={member:m,action:'delete'}"><ion-icon name="trash-outline"/></button>
       </div>
       <p *ngIf="!loading && !directory.total && !error" class="muted">{{fr?'Aucun membre trouvé.':'No staff members found.'}}</p>
       <directory-pages [total]="directory.total" [page]="directory.page" [size]="size" [loading]="loading"
@@ -62,3 +68,16 @@
     </div>
   </div>
 </details>
+
+<div class="confirm-backdrop" *ngIf="pendingAction as target" (click)="!saving && (pendingAction=null)">
+  <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="staff-action-title" (click)="$event.stopPropagation()">
+    <div class="confirm-dialog-icon"><ion-icon name="warning-outline"/></div>
+    <h2 id="staff-action-title">{{target.action==='delete'?(fr?'Supprimer le membre':'Remove staff member'):((target.member.active?'blockDriver':'unblockDriver')|tr)}}</h2>
+    <p><strong>{{target.member.firstName}} {{target.member.lastName}}</strong></p>
+    <p>{{target.action==='delete'?(fr?'Le membre sera retiré de l’annuaire et son accès sera désactivé. Les paiements passés seront conservés.':'This member will be removed from the directory and their login disabled. Past payouts will be preserved.'):target.member.active?(fr?'Bloquer ce membre et son accès ?':'Block this staff member and their login?'):(fr?'Rétablir l’accès de ce membre ?':'Restore this staff member’s access?')}}</p>
+    <div class="confirm-dialog-actions">
+      <button type="button" class="text-button compact-button" [disabled]="saving" (click)="pendingAction=null">{{'no'|tr}}</button>
+      <button type="button" class="primary-action" [class.danger-action]="target.action==='delete'" [disabled]="saving" (click)="confirmAction()">{{'yes'|tr}}</button>
+    </div>
+  </section>
+</div>

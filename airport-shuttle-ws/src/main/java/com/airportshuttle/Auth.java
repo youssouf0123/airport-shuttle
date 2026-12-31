@@ -290,22 +290,22 @@ public class Auth {
 								"/api/auth/password-reset/request", "/api/auth/password-reset/complete", "/api/health", "/api/safety/track", "/api/safety/track/photo","/api/availability/native-fix")
 								.contains(request.getRequestURI())) {
 							User current = user(request);
-                            DispatchControl.check(request,db,current);
                             String expected = request.getHeader("X-Shuttle-Account");
 							if (expected != null && !expected.equals(Long.toString(current.id())))
 								throw error(401, "Account changed. Please sign in again.");
-							if ("DRIVER".equals(current.role()) && db.queryForObject(
-									"SELECT COUNT(*) FROM users WHERE id=? AND role='DRIVER' AND active=true",
-									Integer.class, current.id()) == 0) {
+							if (Set.of("DRIVER","DISPATCHER").contains(current.role()) && db.queryForObject(
+									"SELECT COUNT(*) FROM users WHERE id=? AND role=? AND active=true",
+									Integer.class, current.id(), current.role()) == 0) {
 								HttpSession session = request.getSession(false);
 								if (session != null) {
-									session.removeAttribute("user:DRIVER");
+									session.removeAttribute("user:"+current.role());
 									Object generic = session.getAttribute("user");
 									if (generic instanceof User u && u.id() == current.id())
 										session.removeAttribute("user");
 								}
-								throw error(401, "This driver account is blocked. Contact dispatch.");
+								throw error(401, "This account is inactive. Contact administration.");
 							}
+                            DispatchControl.check(request,db,current);
 						}
 					}
 					return true;
